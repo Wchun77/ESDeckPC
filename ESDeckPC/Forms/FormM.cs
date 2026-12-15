@@ -648,7 +648,7 @@ namespace ESDeckPC
         // ------------------------------------------------------------------
         // Device menu (toolbar) and the same items in the tray. Rebuilt every
         // time it opens: one ESDeck (or none) = a flat list, as before; two or
-        // more = one submenu per device ("name — mode"), plus Identify All.
+        // more = one submenu per device ("name — mode"), plus Update / Identify All.
         // ------------------------------------------------------------------
         private static readonly Color MenuFore = Color.FromArgb(220, 220, 220);
 
@@ -715,6 +715,8 @@ namespace ESDeckPC
                     items.Add(sub);
                 }
                 items.Add(new ToolStripSeparator());
+                items.Add(MenuEntry("Firmware Update All...", (o, e) => FirmwareUpdateAll(),
+                                    _sessions.Exists(x => !x.OtaRunning)));
                 items.Add(MenuEntry("Identify All", (o, e) =>
                 {
                     foreach (var s in _sessions) Identify(s);
@@ -995,19 +997,22 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // Device > Firmware Update... (per device, over HID -- no Storage
-        // Mode / SD card)
+        // Device > Firmware Update... (per device) / Firmware Update All...
+        // (every connected ESDeck, one after another, same image) -- over
+        // HID, no Storage Mode / SD card / UART.
         // ------------------------------------------------------------------
-        private void FirmwareUpdate(DeviceSession s)
-        {
-            if (!_sessions.Contains(s) || s.OtaRunning) return;
 
+        /// <summary>File dialog + image check. null if cancelled / invalid
+        /// (already told the user).</summary>
+        private byte[] PickFirmware(string forWhom, out string summary)
+        {
+            summary = null;
             string path;
             using (var dlg = new OpenFileDialog())
             {
-                dlg.Title = $"Select ESDeck firmware (.bin) for {s.Label}";
+                dlg.Title = $"Select ESDeck firmware (.bin) for {forWhom}";
                 dlg.Filter = "Firmware image (*.bin)|*.bin";
-                if (dlg.ShowDialog() != DialogResult.OK) return;
+                if (dlg.ShowDialog() != DialogResult.OK) return null;
                 path = dlg.FileName;
             }
 
@@ -1017,23 +1022,25 @@ namespace ESDeckPC
             {
                 MessageBox.Show($"Cannot read file:\n{ex.Message}", "Firmware Update",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                return null;
             }
 
             string err = OtaUploader.Validate(image, out string project, out string version);
             if (err != null)
             {
                 MessageBox.Show(err, "Firmware Update", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
+                return null;
             }
 
-            var confirm = MessageBox.Show(
-                $"Update the firmware of {s.Label}?\n\n{Path.GetFileName(path)}\n" +
-                $"Project: {project}\nVersion: {version}\nSize: {image.Length / 1024} KB\n\n" +
-                "Don't unplug the device until it reboots.",
-                "Firmware Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes || !_sessions.Contains(s)) return;
+            summary = $"{Path.GetFileName(path)}\n" +
+                      $"Project: {project}\nVersion: {version}\nSize: {image.Length / 1024} KB";
+            return image;
+        }
 
+        /// <summary>UI thread: s is about to be updated. false if it's gone / busy.</summary>
+        private bool OtaBegin(DeviceSession s)
+        {
+            if (!_sessions.Contains(s) || s.OtaRunning) return false;
             s.OtaRunning = true;
             CanvasLeave(s, "firmware update");
 
@@ -1042,28 +1049,101 @@ namespace ESDeckPC
             // anyway). Time sync and mode query keep running.
             MonitorUnsubscribe(s);
             MediaUnsubscribe(s);
+            return true;
+        }
+
+        /// <summary>UI thread: s's update ended.</summary>
+        private void OtaEnd(DeviceSession s, bool ok)
+        {
+            s.OtaRunning = false;
+            // On success the device reboots; the reconnect path (timerHid_Tick)
+            // queries the mode as usual. On failure it stays on the old
+            // firmware in whatever mode it was in -- ask, OnModeReport
+            // re-subscribes.
+            if (!ok && _sessions.Contains(s))
+            {
+                s.Receiver.SendModeQuery();
+                Log(s, "HID: sent mode query", LogMisc);
+            }
+        }
+
+        private void FirmwareUpdate(DeviceSession s)
+        {
+            if (!_sessions.Contains(s) || s.OtaRunning) return;
+
+            byte[] image = PickFirmware(s.Label, out string summary);
+            if (image == null) return;
+
+            var confirm = MessageBox.Show(
+                $"Update the firmware of {s.Label}?\n\n{summary}\n\n" +
+                "Don't unplug the device until it reboots.",
+                "Firmware Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes || !OtaBegin(s)) return;
 
             System.Threading.Tasks.Task.Run(() =>
             {
                 bool ok = s.Ota.Run(image);
                 BeginInvoke((Action)(() =>
                 {
-                    s.OtaRunning = false;
+                    OtaEnd(s, ok);
                     if (!ok)
-                    {
-                        // Device stays on the old firmware in whatever mode it
-                        // was in -- ask for it, OnModeReport re-subscribes.
-                        if (_sessions.Contains(s))
-                        {
-                            s.Receiver.SendModeQuery();
-                            Log(s, "HID: sent mode query", LogMisc);
-                        }
                         MessageBox.Show($"Firmware update of {s.Label} failed -- see the log. " +
                                         "The device keeps its current firmware.",
                             "Firmware Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }));
+            });
+        }
+
+        private void FirmwareUpdateAll()
+        {
+            var targets = _sessions.FindAll(x => !x.OtaRunning);
+            if (targets.Count == 0) return;
+
+            byte[] image = PickFirmware("all devices", out string summary);
+            if (image == null) return;
+
+            var names = new System.Text.StringBuilder();
+            foreach (var s in targets) names.Append("  ").Append(s.Label).Append('\n');
+            var confirm = MessageBox.Show(
+                $"Update the firmware of these {targets.Count} devices, one after another?\n\n" +
+                $"{names}\n{summary}\n\n" +
+                "Don't unplug any device until the last one has rebooted.",
+                "Firmware Update All", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+
+            AppendLog($"OTA: updating {targets.Count} devices", LogOta);
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                var failed = new List<string>();
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    var s = targets[i];
+                    // Begin / end on the UI thread (sessions, menus, Canvas
+                    // live there); the transfer itself here. One device at
+                    // a time: the others keep working meanwhile.
+                    bool started = (bool)Invoke((Func<bool>)(() => OtaBegin(s)));
+                    if (!started)
+                    {
+                        failed.Add($"{s.Label} (disconnected / busy)");
+                        continue;
                     }
-                    // On success the device reboots; the reconnect path
-                    // (timerHid_Tick) queries the mode as usual.
+                    Invoke((Action)(() => Log(s, $"OTA: device {i + 1} of {targets.Count}", LogOta)));
+                    bool ok = s.Ota.Run(image);
+                    Invoke((Action)(() => OtaEnd(s, ok)));
+                    if (!ok) failed.Add(s.Label);
+                }
+
+                BeginInvoke((Action)(() =>
+                {
+                    if (failed.Count == 0)
+                    {
+                        AppendLog($"OTA: all {targets.Count} devices updated", LogOta);
+                        return;
+                    }
+                    AppendLog($"OTA: {failed.Count} of {targets.Count} failed", LogError);
+                    MessageBox.Show("Firmware update failed for:\n\n  " + string.Join("\n  ", failed) +
+                                    "\n\nSee the log. Those devices keep their current firmware.",
+                        "Firmware Update All", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }));
             });
         }
