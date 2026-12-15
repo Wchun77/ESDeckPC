@@ -17,6 +17,7 @@ namespace ESDeckPC
         private FontBinLoader _fontDate = null;
         private Bitmap _bgBitmap = null;
         private string _bgDir;   // assets\backgrounds, for the picker
+        private string _fontsDir;   // assets\fonts\bin\clock, where the font pickers open
 
         public FontBinLoader FontTime => _fontTime;
         public FontBinLoader FontSec => _fontSec;
@@ -86,6 +87,7 @@ namespace ESDeckPC
         public void ApplyConfig(MonitorClockCfg c, string backgroundsDir, string fontsDir)
         {
             if (!string.IsNullOrEmpty(backgroundsDir)) _bgDir = backgroundsDir;   // the picker opens here
+            if (!string.IsNullOrEmpty(fontsDir)) _fontsDir = fontsDir;
             _isApplying = true;
             try
             {
@@ -218,8 +220,12 @@ namespace ESDeckPC
             {
                 dlg.Title = "Select LVGL font .bin file";
                 dlg.Filter = "LVGL font (*.bin)|*.bin";
-                if (!string.IsNullOrEmpty(txt.Text))
-                    dlg.InitialDirectory = Path.GetDirectoryName(txt.Text);
+                // A font picked this session is a full path; one loaded from
+                // the JSON is a bare file name under the SD card's fonts folder.
+                string dir = string.IsNullOrEmpty(txt.Text) ? null : Path.GetDirectoryName(txt.Text);
+                if (string.IsNullOrEmpty(dir)) dir = _fontsDir;
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                    dlg.InitialDirectory = dir;
                 if (dlg.ShowDialog() != DialogResult.OK) return;
                 txt.Text = dlg.FileName;
             }
