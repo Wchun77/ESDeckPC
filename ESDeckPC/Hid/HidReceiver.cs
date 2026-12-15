@@ -5,7 +5,7 @@ using HidSharp;
 using System.Threading;
 using System.Threading.Tasks;
 
-public class HidReceiver
+public class HidReceiver : IHidSink
 {
     // Mirrors ui_mode_t in ESDeck's ui_settings.h (0=deck, 1=monitor, 2=media, 3=touchpad, 4=canvas)
     public enum EspMode { Deck = 0, Monitor = 1, Media = 2, Touchpad = 3, Canvas = 4 }
@@ -37,6 +37,17 @@ public class HidReceiver
     /// </summary>
     public static HidDevice FindVendorDevice()
     {
+        var all = FindVendorDevices();
+        return all.Count > 0 ? all[0] : null;
+    }
+
+    /// <summary>
+    /// Every connected ESDeck's vendor HID interface (one per board). Same
+    /// filter as FindVendorDevice; the order is whatever Windows enumerates.
+    /// </summary>
+    public static List<HidDevice> FindVendorDevices()
+    {
+        var list = new List<HidDevice>();
         foreach (var d in DeviceList.Local.GetHidDevices(VendorId))
         {
             if (Array.IndexOf(ProductIds, d.ProductID) < 0) continue;
@@ -45,15 +56,27 @@ public class HidReceiver
                 // Exactly the vendor feature report: the Precision Touchpad
                 // interface (fw 0x0102+) has a bigger one (256-byte blob).
                 if (d.GetMaxFeatureReportLength() == VendorFeatureLen)
-                    return d;
+                    list.Add(d);
             }
             catch
             {
                 // descriptor not readable (interface owned by the OS) -- skip
             }
         }
-        return null;
+        return list;
     }
+
+    /// <summary>USB serial number string, or "" if it can't be read.
+    /// Firmware with the MAC serial: 12 hex digits; older firmware: "000001".</summary>
+    public static string ReadSerial(HidDevice d)
+    {
+        try { return d.GetSerialNumber() ?? ""; }
+        catch { return ""; }
+    }
+
+    // The device this receiver has open (null before Open()).
+    public string DevicePath => _device?.DevicePath;
+    public string Serial { get; private set; } = "";
 
     private HidDevice _device;
     private HidStream _stream;
@@ -101,10 +124,14 @@ public class HidReceiver
     // same contract as OnTouchpadReport. See CanvasLink.
     public event Action<byte[], int> OnCanvasReport;
 
-    public bool Open()
+    public bool Open() => Open(FindVendorDevice());
+
+    /// <summary>Opens one specific ESDeck (from FindVendorDevices).</summary>
+    public bool Open(HidDevice device)
     {
-        _device = FindVendorDevice();
+        _device = device;
         if (_device == null) return false;
+        Serial = ReadSerial(_device);
 
         try
         {
@@ -200,6 +227,66 @@ public class HidReceiver
         report[0] = 0x00;
         report[1] = 0x0E;
         return WriteReport(report);
+    }
+
+    // ------------------------------------------------------------------
+    // Device identity (several ESDecks on one PC), see HID_SYS_CMD_NAME_*
+    // in ESDeck's usb_hid.h:
+    //   0x12 name query, 0x13 rename ([2..] name, NUL-terminated, ASCII,
+    //   <= 16 chars), 0x14 identify (name shown full screen on the device).
+    // Query and rename are answered with a page=0xF7 report -> OnDeviceName.
+    // Older firmware ignores all three (no reply).
+    // ------------------------------------------------------------------
+    public const int DeviceNameMax = 16;
+
+    public bool SendNameQuery()
+    {
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x12;
+        return WriteReport(report);
+    }
+
+    public bool SendName(string name)
+    {
+        if (!IsValidDeviceName(name)) return false;
+        byte[] bytes = Encoding.ASCII.GetBytes(name);
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x13;
+        Buffer.BlockCopy(bytes, 0, report, 2, bytes.Length);
+        return WriteReport(report);
+    }
+
+    public bool SendIdentify()
+    {
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x14;
+        return WriteReport(report);
+    }
+
+    /// <summary>Same rule as the firmware (dev_info_name_valid): printable
+    /// ASCII, 1..16 chars, no leading / trailing space.</summary>
+    public static bool IsValidDeviceName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > DeviceNameMax) return false;
+        if (name[0] == ' ' || name[name.Length - 1] == ' ') return false;
+        foreach (char c in name)
+            if (c < 0x20 || c > 0x7E) return false;
+        return true;
+    }
+
+    // Fires for page=0xF7: (accepted, name, serial). accepted is false when
+    // a rename was rejected -- name is then the one still in use. Read thread.
+    public event Action<bool, string, string> OnDeviceName;
+
+    private static string ReadCString(byte[] buf, int offset, int max, int len)
+    {
+        int end = offset;
+        int limit = Math.Min(offset + max, len);
+        while (end < limit && buf[end] != 0) end++;
+        return end > offset ? Encoding.ASCII.GetString(buf, offset, end - offset) : "";
     }
 
     public void Stop()
@@ -412,6 +499,14 @@ public class HidReceiver
                     {
                         OnMediaControl?.Invoke(btn);
                     }
+                }
+                else if (page == 0xF7)
+                {
+                    // [2] status, [3..19] name, [20..32] serial (offsets +1
+                    // for HidSharp's report-ID byte, see HID_DEV_* in usb_hid.h)
+                    string name = ReadCString(buf, 3, 17, len);
+                    string serial = ReadCString(buf, 20, 13, len);
+                    OnDeviceName?.Invoke(btn == 0x00, name, serial);
                 }
                 else if (page == ActionPage)
                 {

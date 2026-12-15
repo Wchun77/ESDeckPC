@@ -29,7 +29,7 @@ namespace ESDeckPC
         private const byte CMD_AUDIO_LEVEL = 0x07;
         private const int SEND_PERIOD_MS = 100;
 
-        private readonly HidReceiver _receiver;
+        private readonly IHidSink _receiver;   // every ESDeck subscribed to Media (HidFanout)
         private readonly AudioLevelWatcher _watcher;
 
         private Thread _workerThread;
@@ -38,7 +38,7 @@ namespace ESDeckPC
 
         public event Action<string> OnLog;
 
-        public AudioLevelSender(HidReceiver receiver, AudioLevelWatcher watcher)
+        public AudioLevelSender(IHidSink receiver, AudioLevelWatcher watcher)
         {
             _receiver = receiver;
             _watcher = watcher;

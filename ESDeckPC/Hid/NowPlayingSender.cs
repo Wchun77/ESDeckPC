@@ -30,7 +30,7 @@ namespace ESDeckPC
         private const byte CMD_NOWPLAYING_PROGRESS = 0x06;
         private const int SEND_PERIOD_MS = 1000;
 
-        private readonly HidReceiver _receiver;
+        private readonly IHidSink _receiver;   // every ESDeck subscribed to Media (HidFanout)
         private readonly NowPlayingWatcher _watcher;
 
         private Thread _workerThread;
@@ -46,7 +46,7 @@ namespace ESDeckPC
 
         public event Action<string> OnLog;
 
-        public NowPlayingSender(HidReceiver receiver, NowPlayingWatcher watcher)
+        public NowPlayingSender(IHidSink receiver, NowPlayingWatcher watcher)
         {
             _receiver = receiver;
             _watcher = watcher;

@@ -89,6 +89,12 @@
       <DependentUpon>FormCanvasEditor.cs</DependentUpon>
     </Compile>
     <Compile Include="Forms\SingleWindow.cs" />
+    <Compile Include="Forms\FormRename.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Forms\FormRename.Designer.cs">
+      <DependentUpon>FormRename.cs</DependentUpon>
+    </Compile>
     <Compile Include="Forms\FormCanvasWindow.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -201,6 +207,8 @@
       <DependentUpon>FormSideIconPicker.cs</DependentUpon>
     </Compile>
     <Compile Include="Hid\HidReceiver.cs" />
+    <Compile Include="Hid\HidSinks.cs" />
+    <Compile Include="Hid\DeviceSession.cs" />
     <Compile Include="Hid\OtaUploader.cs" />
     <Compile Include="Renderers\MonitorClockRenderer.cs" />
     <Compile Include="Config\MonitorConfig.cs" />

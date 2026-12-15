@@ -58,7 +58,7 @@ namespace ESDeckPC
             public byte[] Data;
         }
 
-        private readonly HidReceiver _hid;
+        private readonly IHidSink _hid;   // the one ESDeck in Canvas mode (HidSwitch in FormM)
         private readonly Control _ui;
         private readonly CanvasRenderer _renderer = new CanvasRenderer();
         private readonly CanvasBridge _bridge;
@@ -95,7 +95,7 @@ namespace ESDeckPC
         public bool Active => _active;
         internal CanvasBridge Bridge => _bridge;
 
-        public CanvasLink(HidReceiver hid, Control ui)
+        public CanvasLink(IHidSink hid, Control ui)
         {
             _hid = hid;
             _ui = ui;

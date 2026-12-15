@@ -28,33 +28,36 @@ namespace ESDeckPC
         private static readonly Color LogDiscord   = Color.LightSlateGray;  // Discord RPC
         private static readonly Color LogMisc      = Color.Gray;            // unknown commands / modes
 
-        private HidReceiver _receiver;
+        // One per connected ESDeck (DeviceSession.cs). Several boards can be
+        // plugged in at once; with one, everything behaves as before.
+        private readonly List<DeviceSession> _sessions = new List<DeviceSession>();
+
+        // Shared senders feed every ESDeck that subscribed (HidFanout), so the
+        // sensors / media session are read once however many devices listen.
+        private readonly HidFanout _monitorSubs = new HidFanout();
+        private readonly HidFanout _mediaSubs = new HidFanout();
+        // Canvas renders for one ESDeck at a time (one WebView2): the first one
+        // in Canvas mode owns it until it leaves / disconnects.
+        private readonly HidSwitch _canvasTarget = new HidSwitch();
+        private DeviceSession _canvasOwner;
+
         private MonitorSender _monitor;
         private NowPlayingWatcher _nowPlaying;
         private NowPlayingSender _nowPlayingSender;
         private NowPlayingImageSender _nowPlayingImageSender;
         private AudioLevelWatcher _audioLevel;
         private AudioLevelSender _audioLevelSender;
-        private bool _hidConnected = false;
         private readonly TouchpadInput _touchpad = new TouchpadInput();
         private readonly KeyboardInput _keyboard = new KeyboardInput();
         private bool _forceClose = false;
-        private OtaUploader _ota;
-        private ToolStripMenuItem _tsMenuFirmware;
-        private ToolStripMenuItem _trayMenuFirmware;
-        private ToolStripMenuItem _tsMenuMode;        // Mode > Deck ... Canvas, Storage -- or, in Storage
-        private ToolStripMenuItem _trayMenuMode;      // Mode, "Finish & Restart" instead (UpdateModeItems)
-        private ToolStripMenuItem _tsMenuStorage;
-        private ToolStripMenuItem _trayMenuStorage;
-        private HidReceiver.EspMode? _espMode;        // last mode the ESP reported; null = unknown / not connected
-        private ToolStripMenuItem _tsMenuConfig;      // Config > the current mode's configs (FillConfigMenu)
-        private ToolStripMenuItem _trayMenuConfig;
-        private byte _cfgSeq;                         // last config list request sent to the ESP
+        private ToolStripDropDownButton _tsMenuDevice;          // Device menu, rebuilt on open (BuildDeviceItems)
+        private readonly List<ToolStripItem> _trayDeviceItems = new List<ToolStripItem>();   // same, in the tray menu
+        private ToolStripMenuItem _trayCanvas;                  // tray device items go right above this
+        private DeviceSession _cfgPendingSession;     // device whose config list is awaited; null = none
         private ToolStripMenuItem _cfgPendingMenu;    // Config menu waiting for that list; null = none
         private readonly System.Windows.Forms.Timer _cfgTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
         private Icon _trayIconOn;    // normal app icon
         private Icon _trayIconOff;   // grayed copy, shown while ESDeck isn't connected
-        private bool _otaRunning = false;
         private CanvasLink _canvas;
         private FormCanvasWindow _canvasWindow;
 
@@ -86,25 +89,15 @@ namespace ESDeckPC
         {
             InitializeComponent();
 
-            // Device > Firmware Update... (built here, not in the designer)
-            var tsMenuDevice = new ToolStripDropDownButton("Device")
+            // Device: per-ESDeck items (firmware update, mode, config, name),
+            // rebuilt every time it opens -- see BuildDeviceItems.
+            _tsMenuDevice = new ToolStripDropDownButton("Device")
             {
                 ShowDropDownArrow = false,
                 ForeColor = Color.FromArgb(220, 220, 220),
             };
-            _tsMenuFirmware = new ToolStripMenuItem("Firmware Update...");
-            _tsMenuFirmware.Click += tsMenuFirmware_Click;
-            tsMenuDevice.DropDownItems.Add(_tsMenuFirmware);
-            tsMenuDevice.DropDownItems.Add(new ToolStripSeparator());
-            _tsMenuMode = BuildModeMenu();
-            tsMenuDevice.DropDownItems.Add(_tsMenuMode);
-            _tsMenuConfig = BuildConfigMenu();
-            tsMenuDevice.DropDownItems.Add(_tsMenuConfig);
-            _tsMenuStorage = new ToolStripMenuItem("Finish && Restart");
-            _tsMenuStorage.Click += StorageFinish_Click;
-            tsMenuDevice.DropDownItems.Add(_tsMenuStorage);
-            tsMenuDevice.DropDown.Opening += (s, e) => UpdateModeItems();
-            toolStrip.Items.Insert(toolStrip.Items.IndexOf(tsSep1), tsMenuDevice);
+            _tsMenuDevice.DropDown.Opening += (s, e) => RebuildToolbarDevice();
+            toolStrip.Items.Insert(toolStrip.Items.IndexOf(tsSep1), _tsMenuDevice);
 
             // Modes: every mode's editor in one menu (the designer's
             // Deck / Monitor / Media / TouchPad buttons are folded in here),
@@ -161,38 +154,13 @@ namespace ESDeckPC
 
             Icon = Resources.playstation;
 
-            _receiver = new HidReceiver();
-            _receiver.OnActionReceived += OnActionReceived;
-            _ota = new OtaUploader(_receiver);
-            _ota.OnLog += msg => AppendLog(msg, LogOta);
-            int lastLoggedPct = -10;
-            _ota.OnProgress += pct =>
-            {
-                if (pct >= lastLoggedPct + 10 || pct == 100)
-                {
-                    lastLoggedPct = pct - pct % 10;
-                    AppendLog($"OTA: {pct}%", LogOta);
-                }
-                if (pct == 0) lastLoggedPct = 0;
-            };
-            _receiver.OnOtaStatus += _ota.HandleStatus;
-            _receiver.OnMonitorControl += OnMonitorControl;
-            _receiver.OnMediaControl += OnMediaControl;
-            _receiver.OnMediaSeek += OnMediaSeek;
-            _receiver.OnModeReport += OnModeReport;
-            _receiver.OnConfigList += OnConfigList;
-            _cfgTimeout.Tick += ConfigTimeout_Tick;
-            // Touchpad mode: handled on the HID read thread, no UI hop.
-            _receiver.OnTouchpadReport += _touchpad.Process;
-            // Mini keyboard: same, VK-based SendInput so the IME works.
-            _receiver.OnKeyboardReport += _keyboard.Process;
-
-            // Canvas mode: HTML pages rendered here, shown on the ESP.
-            _canvas = new CanvasLink(_receiver, this);
+            // Canvas mode: HTML pages rendered here, shown on the ESP that
+            // owns Canvas (_canvasTarget, see CanvasClaim).
+            _canvas = new CanvasLink(_canvasTarget, this);
             _canvas.OnLog += msg => AppendLog(msg, LogCanvas);
-            _receiver.OnCanvasReport += _canvas.HandleReport;
+            _cfgTimeout.Tick += ConfigTimeout_Tick;
 
-            _monitor = new MonitorSender(_receiver);
+            _monitor = new MonitorSender(_monitorSubs);
             _monitor.OnLog += msg => AppendLog(msg, LogMonitor);
 
             // Media mode Now Playing: watches Windows Media Session locally,
@@ -206,15 +174,14 @@ namespace ESDeckPC
             _nowPlaying.Start();
             _canvas.Bridge.Attach(_monitor, _nowPlaying);   // esdeck.stats() / esdeck.media() for Canvas pages
 
-            _nowPlayingSender = new NowPlayingSender(_receiver, _nowPlaying);
+            _nowPlayingSender = new NowPlayingSender(_mediaSubs, _nowPlaying);
             _nowPlayingSender.OnLog += msg => AppendLog(msg, LogMedia);
 
             // Cover art + PC-rendered title/artist strip (CJK text, no
             // on-device font) -- sent on track change only, not a fixed
             // cadence like the senders above. Shares the same Subscribe()/
-            // Unsubscribe() gating as Now Playing (see OnMediaControl,
-            // OnModeReport below).
-            _nowPlayingImageSender = new NowPlayingImageSender(_receiver, _nowPlaying);
+            // Unsubscribe() gating as Now Playing (see MediaSubscribe).
+            _nowPlayingImageSender = new NowPlayingImageSender(_mediaSubs, _nowPlaying);
             _nowPlayingImageSender.OnLog += msg => AppendLog(msg, LogMedia);
 
             // Send immediately on a real state change (play/pause/seek/
@@ -232,39 +199,25 @@ namespace ESDeckPC
             _audioLevel.OnLog += msg => AppendLog(msg, LogAudio);
             _audioLevel.Start();
 
-            _audioLevelSender = new AudioLevelSender(_receiver, _audioLevel);
+            _audioLevelSender = new AudioLevelSender(_mediaSubs, _audioLevel);
             _audioLevelSender.OnLog += msg => AppendLog(msg, LogMedia);   // part of the ESP's Media mode
 
             tsBtnClearLog.Click += tsBtnClearLog_Click;
 
-            // Tray: icon shows the connection (gray = not connected), and
-            // Firmware Update... is reachable without opening the window.
+            // Tray: icon shows the connection (gray = no ESDeck connected);
+            // the Device menu's items are repeated here, rebuilt on open.
             _trayIconOn  = this.Icon ?? SystemIcons.Application;
             _trayIconOff = MakeGrayIcon(_trayIconOn);
-            _trayMenuFirmware = new ToolStripMenuItem("Firmware Update...")
-            {
-                ForeColor = Color.FromArgb(220, 220, 220),   // added after the dark-theme loop above
-            };
-            _trayMenuFirmware.Click += tsMenuFirmware_Click;
-            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), _trayMenuFirmware);
-            _trayMenuMode = BuildModeMenu();
-            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), _trayMenuMode);
-            _trayMenuConfig = BuildConfigMenu();
-            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), _trayMenuConfig);
-            _trayMenuStorage = new ToolStripMenuItem("Finish && Restart")
+            trayMenu.Opening += (s, e) => RebuildTrayDevice();
+            _trayCanvas = new ToolStripMenuItem("Canvas Window")
             {
                 ForeColor = Color.FromArgb(220, 220, 220),
             };
-            _trayMenuStorage.Click += StorageFinish_Click;
-            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), _trayMenuStorage);
-            trayMenu.Opening += (s, e) => UpdateModeItems();
-            var trayCanvas = new ToolStripMenuItem("Canvas Window")
-            {
-                ForeColor = Color.FromArgb(220, 220, 220),
-            };
-            trayCanvas.Click += (s, e) => ShowCanvasWindow();
-            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), trayCanvas);
-            SetTrayConnected(false);
+            _trayCanvas.Click += (s, e) => ShowCanvasWindow();
+            trayMenu.Items.Insert(trayMenu.Items.IndexOf(trayMenuSep), _trayCanvas);
+            RebuildToolbarDevice();
+            RebuildTrayDevice();
+            UpdateHidStatus();
 
             DiscordRpcClient.Instance.ConnectionChanged +=
                 connected => SetDiscordStatus(connected);
@@ -274,62 +227,214 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // HID poll timer
+        // HID poll timer -- every ESDeck plugged in gets its own session.
+        // Boards are told apart by their HID device path while connected;
+        // the USB serial (MAC) and the name only label them.
         // ------------------------------------------------------------------
 
         private void timerHid_Tick(object sender, EventArgs e)
         {
-            var device = HidReceiver.FindVendorDevice();
-            bool detected = device != null;
+            var devices = HidReceiver.FindVendorDevices();
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in devices) present.Add(d.DevicePath);
 
-            if (detected && !_hidConnected)
-            {
-                if (_receiver.Open())
-                {
-                    _receiver.StartListening();
-                    _hidConnected = true;
-                    ssLblHid.Text = "HID: Connected";
-                    ssLblHid.ForeColor = Color.Green;
-                    SetTrayConnected(true);
-                    AppendLog("HID connected", LogHidOk);
+            foreach (var s in _sessions.ToArray())
+                if (!present.Contains(s.Path))
+                    RemoveSession(s);
 
-                    /* Send current time immediately on connect so the ESP
-                     * has a valid clock right away, then keep correcting
-                     * it in the background below every poll tick
-                     * regardless of mode. */
-                    _monitor.SendTimeNow();
-
-                    /* Query ESP for current mode — reply arrives via OnModeReport */
-                    _receiver.SendModeQuery();
-                    AppendLog("HID: sent mode query", LogMisc);
-                }
-            }
-            else if (detected && _hidConnected)
+            foreach (var s in _sessions)
             {
                 /* Background time correction, independent of mode/subscribe
                  * state — the ESP free-runs its own clock between syncs
                  * (sys_clock.c) but this keeps it honest even outside
                  * Monitor mode, which already gets its own once-a-second
                  * stream from MonitorSender's worker loop while subscribed. */
-                _monitor.SendTimeNow();
+                _monitor.SendTimeNow(s.Receiver);
             }
-            else if (!detected && _hidConnected)
+
+            foreach (var d in devices)
             {
+                if (_sessions.Exists(x => string.Equals(x.Path, d.DevicePath, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                AddSession(d);   // open failed: tried again next tick
+            }
+        }
+
+        private void AddSession(HidDevice device)
+        {
+            var s = new DeviceSession(device);
+            if (!s.Receiver.Open(device)) return;
+
+            var r = s.Receiver;
+            r.OnActionReceived += json => OnActionReceived(s, json);
+            r.OnOtaStatus += s.Ota.HandleStatus;
+            s.Ota.OnLog += msg => Log(s, msg, LogOta);
+            int lastLoggedPct = -10;
+            s.Ota.OnProgress += pct =>
+            {
+                if (pct >= lastLoggedPct + 10 || pct == 100)
+                {
+                    lastLoggedPct = pct - pct % 10;
+                    Log(s, $"OTA: {pct}%", LogOta);
+                }
+                if (pct == 0) lastLoggedPct = 0;
+            };
+            r.OnMonitorControl += cmd => OnMonitorControl(s, cmd);
+            r.OnMediaControl += cmd => OnMediaControl(s, cmd);
+            r.OnMediaSeek += ms => OnMediaSeek(s, ms);
+            r.OnModeReport += mode => OnModeReport(s, mode);
+            r.OnConfigList += list => OnConfigList(s, list);
+            r.OnDeviceName += (ok, name, serial) => OnDeviceName(s, ok, name);
+            // Touchpad mode: handled on the HID read thread, no UI hop.
+            r.OnTouchpadReport += _touchpad.Process;
+            // Mini keyboard: same, VK-based SendInput so the IME works.
+            r.OnKeyboardReport += _keyboard.Process;
+            r.OnCanvasReport += (buf, len) => OnCanvasReport(s, buf, len);
+
+            r.StartListening();
+            _sessions.Add(s);
+
+            string sn = string.IsNullOrEmpty(s.Serial) ? "?" : s.Serial;
+            Log(s, $"HID connected (S/N {sn})", LogHidOk);
+            UpdateHidStatus();
+
+            /* Send current time immediately on connect so the ESP has a
+             * valid clock right away; the poll tick keeps correcting it. */
+            _monitor.SendTimeNow(r);
+
+            /* Query ESP for current mode — reply arrives via OnModeReport.
+             * Name query: older firmware doesn't answer (Label falls back). */
+            r.SendModeQuery();
+            r.SendNameQuery();
+            Log(s, "HID: sent mode / name query", LogMisc);
+        }
+
+        private void RemoveSession(DeviceSession s)
+        {
+            MonitorUnsubscribe(s);
+            MediaUnsubscribe(s);
+            s.Receiver.Stop();
+            if (_canvasOwner == s)
+            {
+                _canvas.OnDisconnected();
+                CanvasRelease(s);
+            }
+            _touchpad.ReleaseAll();   // unplugged mid-drag: don't leave a button held
+            _keyboard.ReleaseAll();   // ...or a key / modifier
+            if (_cfgPendingSession == s)
+            {
+                _cfgPendingSession = null;
+                _cfgPendingMenu = null;
+                _cfgTimeout.Stop();
+            }
+            _sessions.Remove(s);
+            Log(s, "HID disconnected", LogError);
+            UpdateHidStatus();
+        }
+
+        private void UpdateHidStatus()
+        {
+            int n = _sessions.Count;
+            ssLblHid.Text = n == 0 ? "HID: Disconnected"
+                          : n == 1 ? "HID: Connected"
+                          : $"HID: {n} connected";
+            ssLblHid.ForeColor = n == 0 ? Color.Red : Color.Green;
+            SetTrayConnected(n);
+        }
+
+        // ------------------------------------------------------------------
+        // Monitor / Media subscriptions: shared senders, per-device membership
+        // ------------------------------------------------------------------
+
+        private void MonitorSubscribe(DeviceSession s)
+        {
+            _monitorSubs.Add(s.Receiver);
+            _monitor.Subscribe();   // no-op if already running for another device
+        }
+
+        private void MonitorUnsubscribe(DeviceSession s)
+        {
+            if (_monitorSubs.Remove(s.Receiver) && _monitorSubs.Count == 0)
                 _monitor.Unsubscribe();
+        }
+
+        private void MediaSubscribe(DeviceSession s)
+        {
+            _mediaSubs.Add(s.Receiver);
+            _nowPlayingSender.Subscribe();
+            _audioLevelSender.Subscribe();
+            _nowPlayingImageSender.Subscribe();   // (re)sends the current cover / info to every subscriber
+        }
+
+        private void MediaUnsubscribe(DeviceSession s)
+        {
+            if (_mediaSubs.Remove(s.Receiver) && _mediaSubs.Count == 0)
+            {
                 _nowPlayingSender.Unsubscribe();
                 _audioLevelSender.Unsubscribe();
                 _nowPlayingImageSender.Unsubscribe();
-                _receiver.Stop();
-                _canvas.OnDisconnected();
-                _touchpad.ReleaseAll();   // unplugged mid-drag: don't leave a button held
-                _keyboard.ReleaseAll();   // ...or a key / modifier
-                _hidConnected = false;
-                _espMode = null;
-                ssLblHid.Text = "HID: Disconnected";
-                ssLblHid.ForeColor = Color.Red;
-                SetTrayConnected(false);
-                AppendLog("HID disconnected", LogError);
             }
+        }
+
+        // ------------------------------------------------------------------
+        // Canvas ownership: one ESDeck at a time. UI thread only.
+        // ------------------------------------------------------------------
+
+        private bool CanvasClaim(DeviceSession s)
+        {
+            if (_canvasOwner == s) return true;
+            if (_canvasOwner != null)
+            {
+                if (!s.CanvasRefusedLogged)
+                {
+                    s.CanvasRefusedLogged = true;
+                    Log(s, $"Canvas: in use by {_canvasOwner.Label}, not shown here", LogError);
+                }
+                return false;
+            }
+            _canvasOwner = s;
+            _canvasTarget.Target = s.Receiver;
+            s.CanvasRefusedLogged = false;
+            return true;
+        }
+
+        /// <summary>s stops using Canvas (caller has already deactivated
+        /// CanvasLink). Another device waiting in Canvas mode gets it: a
+        /// mode query makes it ask for its page again (REQ_SYNC).</summary>
+        private void CanvasRelease(DeviceSession s)
+        {
+            if (_canvasOwner != s) return;
+            _canvasOwner = null;
+            _canvasTarget.Target = null;
+
+            foreach (var other in _sessions)
+            {
+                if (other == s || other.Mode != HidReceiver.EspMode.Canvas || other.OtaRunning) continue;
+                other.CanvasRefusedLogged = false;
+                other.Receiver.SendModeQuery();
+                break;
+            }
+        }
+
+        /// <summary>s switched to another mode / is busy: if it had Canvas, let it go.</summary>
+        private void CanvasLeave(DeviceSession s, string why)
+        {
+            if (_canvasOwner != s) return;
+            _canvas.Deactivate(why);
+            CanvasRelease(s);
+        }
+
+        private void OnCanvasReport(DeviceSession s, byte[] buf, int len)
+        {
+            // Read thread; the buffer is reused after return. Ownership is
+            // decided on the UI thread, then CanvasLink takes it from there.
+            var copy = new byte[len];
+            Buffer.BlockCopy(buf, 0, copy, 0, len);
+            this.BeginInvoke((Action)(() =>
+            {
+                if (!_sessions.Contains(s) || s.OtaRunning) return;
+                if (CanvasClaim(s)) _canvas.HandleReport(copy, len);
+            }));
         }
 
         // ------------------------------------------------------------------
@@ -338,11 +443,11 @@ namespace ESDeckPC
         // action fields -- so nothing is looked up on the PC side.
         // ------------------------------------------------------------------
 
-        private void OnActionReceived(string json)
+        private void OnActionReceived(DeviceSession s, string json)
         {
             this.BeginInvoke((Action)(() =>
             {
-                _canvas.Deactivate("ESP switched to Deck");   // in case its "leave" got lost
+                CanvasLeave(s, "ESP switched to Deck");   // in case its "leave" got lost
                 DeckButton button;
                 try
                 {
@@ -350,15 +455,15 @@ namespace ESDeckPC
                 }
                 catch (Exception ex)
                 {
-                    AppendLog($"Deck: bad action JSON ({ex.Message})", LogError);
+                    Log(s, $"Deck: bad action JSON ({ex.Message})", LogError);
                     return;
                 }
                 if (button == null) return;
 
                 string result = ActionExecutor.Run(button);
                 string label = string.IsNullOrEmpty(button.Label) ? "?" : button.Label;
-                AppendLog($"Deck: [{label}] {result}",
-                          result.Contains("failed") ? LogError : LogDeck);
+                Log(s, $"Deck: [{label}] {result}",
+                    result.Contains("failed") ? LogError : LogDeck);
             }));
         }
 
@@ -366,28 +471,29 @@ namespace ESDeckPC
         // Monitor control event (page=0xFF from ESP, fired from background thread)
         // ------------------------------------------------------------------
 
-        private void OnMonitorControl(byte cmd)
+        private void OnMonitorControl(DeviceSession s, byte cmd)
         {
             const byte SUBSCRIBE = 0x01;
             const byte UNSUBSCRIBE = 0x02;
 
             this.BeginInvoke((Action)(() =>
             {
+                if (!_sessions.Contains(s)) return;
                 switch (cmd)
                 {
                     case SUBSCRIBE:
-                        _canvas.Deactivate("ESP switched to Monitor");   // in case its "leave" got lost
-                        AppendLog("Monitor: subscribed", LogMonitor);
-                        _monitor.Subscribe();
+                        CanvasLeave(s, "ESP switched to Monitor");   // in case its "leave" got lost
+                        Log(s, "Monitor: subscribed", LogMonitor);
+                        MonitorSubscribe(s);
                         break;
 
                     case UNSUBSCRIBE:
-                        AppendLog("Monitor: unsubscribed", LogMonitor);
-                        _monitor.Unsubscribe();
+                        Log(s, "Monitor: unsubscribed", LogMonitor);
+                        MonitorUnsubscribe(s);
                         break;
 
                     default:
-                        AppendLog($"Monitor: unknown cmd 0x{cmd:X2}", LogMisc);
+                        Log(s, $"Monitor: unknown cmd 0x{cmd:X2}", LogMisc);
                         break;
                 }
             }));
@@ -397,7 +503,7 @@ namespace ESDeckPC
         // Media control event (page=0xFE from ESP, fired from background thread)
         // ------------------------------------------------------------------
 
-        private void OnMediaControl(byte cmd)
+        private void OnMediaControl(DeviceSession s, byte cmd)
         {
             const byte SUBSCRIBE = 0x01;
             const byte UNSUBSCRIBE = 0x02;
@@ -407,69 +513,78 @@ namespace ESDeckPC
 
             this.BeginInvoke((Action)(() =>
             {
+                if (!_sessions.Contains(s)) return;
                 switch (cmd)
                 {
                     case SUBSCRIBE:
-                        _canvas.Deactivate("ESP switched to Media");   // in case its "leave" got lost
-                        AppendLog("Media: subscribed", LogMedia);
-                        _nowPlayingSender.Subscribe();
-                        _audioLevelSender.Subscribe();
-                        _nowPlayingImageSender.Subscribe();
+                        CanvasLeave(s, "ESP switched to Media");   // in case its "leave" got lost
+                        Log(s, "Media: subscribed", LogMedia);
+                        MediaSubscribe(s);
                         break;
 
                     case UNSUBSCRIBE:
-                        AppendLog("Media: unsubscribed", LogMedia);
-                        _nowPlayingSender.Unsubscribe();
-                        _audioLevelSender.Unsubscribe();
-                        _nowPlayingImageSender.Unsubscribe();
+                        Log(s, "Media: unsubscribed", LogMedia);
+                        MediaUnsubscribe(s);
                         break;
 
                     case PLAY_PAUSE:
                         _nowPlaying.TogglePlayPause();
-                        AppendLog("Media: play/pause (from ESP)", LogMedia);
+                        Log(s, "Media: play/pause (from ESP)", LogMedia);
                         break;
 
                     case NEXT:
                         _nowPlaying.Next();
-                        AppendLog("Media: next (from ESP)", LogMedia);
+                        Log(s, "Media: next (from ESP)", LogMedia);
                         break;
 
                     case PREV:
                         _nowPlaying.Previous();
-                        AppendLog("Media: prev (from ESP)", LogMedia);
+                        Log(s, "Media: prev (from ESP)", LogMedia);
                         break;
 
                     default:
-                        AppendLog($"Media: unknown cmd 0x{cmd:X2}", LogMisc);
+                        Log(s, $"Media: unknown cmd 0x{cmd:X2}", LogMisc);
                         break;
                 }
             }));
         }
 
-        private void OnMediaSeek(uint positionMs)
+        private void OnMediaSeek(DeviceSession s, uint positionMs)
         {
             this.BeginInvoke((Action)(() =>
             {
                 _nowPlaying.SeekTo(TimeSpan.FromMilliseconds(positionMs));
-                AppendLog($"Media: seek to {TimeSpan.FromMilliseconds(positionMs):hh\\:mm\\:ss} (from ESP)", LogMedia);
+                Log(s, $"Media: seek to {TimeSpan.FromMilliseconds(positionMs):hh\\:mm\\:ss} (from ESP)", LogMedia);
             }));
         }
 
-        private void OnModeReport(HidReceiver.EspMode mode)
+        private void OnModeReport(DeviceSession s, HidReceiver.EspMode mode)
         {
             this.BeginInvoke((Action)(() =>
             {
-                _espMode = mode;   // ticks the current mode in Device > Mode
-                _canvas.OnModeReport(mode);
+                if (!_sessions.Contains(s)) return;
+                s.Mode = mode;   // ticks the current mode in Device > Mode
+                if (mode != HidReceiver.EspMode.Canvas)
+                {
+                    s.CanvasRefusedLogged = false;
+                    if (_canvasOwner == s)
+                    {
+                        _canvas.OnModeReport(mode);
+                        CanvasRelease(s);
+                    }
+                }
+                if (s.Name == null) s.Receiver.SendNameQuery();   // lost / not yet answered: ask again
+
                 switch (mode)
                 {
                     case HidReceiver.EspMode.Canvas:
-                        AppendLog("Canvas: ESP in canvas mode", LogCanvas);
+                        Log(s, "Canvas: ESP in canvas mode", LogCanvas);
+                        if (!s.OtaRunning && CanvasClaim(s)) _canvas.OnModeReport(mode);
                         break;
 
                     case HidReceiver.EspMode.Monitor:
-                        AppendLog("Monitor: ESP in monitor mode, subscribed", LogMonitor);
-                        _monitor.Subscribe();
+                        Log(s, "Monitor: ESP in monitor mode, subscribed", LogMonitor);
+                        MonitorSubscribe(s);
                         break;
 
                     case HidReceiver.EspMode.Media:
@@ -479,25 +594,40 @@ namespace ESDeckPC
                         // nothing was listening, so without this the PC side
                         // would never start sending and the ESP would be
                         // stuck showing its own local fake-data fallback.
-                        AppendLog("Media: ESP in media mode, subscribed", LogMedia);
-                        _nowPlayingSender.Subscribe();
-                        _audioLevelSender.Subscribe();
-                        _nowPlayingImageSender.Subscribe();
+                        Log(s, "Media: ESP in media mode, subscribed", LogMedia);
+                        MediaSubscribe(s);
                         break;
 
                     case HidReceiver.EspMode.Touchpad:
-                        AppendLog("Touchpad: ESP in touchpad mode", LogTouchpad);
+                        Log(s, "Touchpad: ESP in touchpad mode", LogTouchpad);
                         break;
 
                     case HidReceiver.EspMode.Deck:
-                        AppendLog("Deck: ESP in deck mode", LogDeck);
+                        Log(s, "Deck: ESP in deck mode", LogDeck);
                         break;
 
                     default:
                         // a mode this build doesn't know yet (newer firmware)
-                        AppendLog($"Mode: ESP reported unknown mode {(int)mode}", LogMisc);
+                        Log(s, $"Mode: ESP reported unknown mode {(int)mode}", LogMisc);
                         break;
                 }
+            }));
+        }
+
+        private void OnDeviceName(DeviceSession s, bool accepted, string name)
+        {
+            this.BeginInvoke((Action)(() =>
+            {
+                if (!_sessions.Contains(s)) return;
+                string old = s.Label;
+                bool first = s.Name == null;
+                s.Name = string.IsNullOrEmpty(name) ? null : name;
+                if (!accepted)
+                    Log(s, "Name: rejected by the device", LogError);
+                else if (first)
+                    Log(s, old == s.Label ? "Name: reported" : $"Name: reported (was shown as {old})", LogMisc);
+                else if (old != s.Label)
+                    Log(s, $"Name: renamed from {old}", LogMisc);
             }));
         }
 
@@ -516,16 +646,115 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // Device menu -- firmware update over HID (no Storage Mode / SD card)
+        // Device menu (toolbar) and the same items in the tray. Rebuilt every
+        // time it opens: one ESDeck (or none) = a flat list, as before; two or
+        // more = one submenu per device ("name — mode"), plus Identify All.
         // ------------------------------------------------------------------
+        private static readonly Color MenuFore = Color.FromArgb(220, 220, 220);
+
+        private static ToolStripMenuItem MenuEntry(string text, EventHandler click = null, bool enabled = true)
+        {
+            var item = new ToolStripMenuItem(text) { ForeColor = MenuFore, Enabled = enabled };
+            if (click != null) item.Click += click;
+            return item;
+        }
+
+        private void RebuildToolbarDevice()
+        {
+            var old = new List<ToolStripItem>();
+            foreach (ToolStripItem item in _tsMenuDevice.DropDownItems) old.Add(item);
+            _tsMenuDevice.DropDownItems.Clear();
+            foreach (var item in old) item.Dispose();   // submenus own a dropdown window each
+            foreach (var item in BuildDeviceItems())
+                _tsMenuDevice.DropDownItems.Add(item);
+        }
+
+        private void RebuildTrayDevice()
+        {
+            foreach (var item in _trayDeviceItems)
+            {
+                trayMenu.Items.Remove(item);
+                item.Dispose();
+            }
+            _trayDeviceItems.Clear();
+            int at = trayMenu.Items.IndexOf(_trayCanvas);
+            foreach (var item in BuildDeviceItems())
+            {
+                trayMenu.Items.Insert(at++, item);
+                _trayDeviceItems.Add(item);
+            }
+        }
+
+        private List<ToolStripItem> BuildDeviceItems()
+        {
+            var items = new List<ToolStripItem>();
+            bool inStorage = EsDeckDrive.FindRoot() != null;
+
+            if (_sessions.Count == 0)
+            {
+                items.Add(MenuEntry("Firmware Update...", enabled: false));
+                if (!inStorage)
+                {
+                    items.Add(new ToolStripSeparator());
+                    items.Add(MenuEntry("Mode", enabled: false));
+                    items.Add(MenuEntry("Config", enabled: false));
+                }
+            }
+            else if (_sessions.Count == 1)
+            {
+                items.AddRange(BuildSessionItems(_sessions[0]));
+            }
+            else
+            {
+                foreach (var s in _sessions)
+                {
+                    string mode = s.Mode?.ToString() ?? "?";
+                    var sub = MenuEntry($"{s.Label.Replace("&", "&&")} — {mode}");
+                    foreach (var item in BuildSessionItems(s))
+                        sub.DropDownItems.Add(item);
+                    items.Add(sub);
+                }
+                items.Add(new ToolStripSeparator());
+                items.Add(MenuEntry("Identify All", (o, e) =>
+                {
+                    foreach (var s in _sessions) Identify(s);
+                }));
+            }
+
+            if (inStorage)
+                items.Add(MenuEntry("Finish && Restart", StorageFinish_Click));
+            return items;
+        }
+
+        private List<ToolStripItem> BuildSessionItems(DeviceSession s)
+        {
+            bool idle = !s.OtaRunning;
+            var items = new List<ToolStripItem>
+            {
+                MenuEntry("Firmware Update...", (o, e) => FirmwareUpdate(s), idle),
+                new ToolStripSeparator(),
+            };
+
+            var mode = BuildModeMenu(s);
+            mode.Enabled = idle;
+            items.Add(mode);
+            var cfg = BuildConfigMenu(s);
+            cfg.Enabled = idle && s.Mode != null;
+            items.Add(cfg);
+
+            items.Add(new ToolStripSeparator());
+            items.Add(MenuEntry("Rename...", (o, e) => Rename(s), idle));
+            items.Add(MenuEntry("Identify", (o, e) => Identify(s), idle));
+            return items;
+        }
 
         // ------------------------------------------------------------------
         // Device > Mode: switch the ESP's UI mode from the PC (HID command
         // 0x0F, same switch as Settings > Mode on the device), or to Storage
         // Mode (its own command 0x0E -- USB becomes a drive, one-way). In
-        // Storage Mode there's no HID to switch with, so the Mode item is
-        // swapped for "Finish & Restart", which ejects the drive; the
-        // firmware then restarts into HID in its boot-default mode.
+        // Storage Mode there's no HID to switch with; "Finish & Restart"
+        // ejects the drive and the firmware restarts into HID in its
+        // boot-default mode.
         // ------------------------------------------------------------------
         private static readonly HidReceiver.EspMode[] ModeOrder =
         {
@@ -533,51 +762,28 @@ namespace ESDeckPC
             HidReceiver.EspMode.Touchpad, HidReceiver.EspMode.Canvas,
         };
 
-        private ToolStripMenuItem BuildModeMenu()
+        private ToolStripMenuItem BuildModeMenu(DeviceSession s)
         {
-            var fore = Color.FromArgb(220, 220, 220);
-            var menu = new ToolStripMenuItem("Mode") { ForeColor = fore };
+            var menu = MenuEntry("Mode");
             foreach (var m in ModeOrder)
             {
                 var mode = m;
-                var item = new ToolStripMenuItem(m.ToString()) { ForeColor = fore, Tag = mode };
-                item.Click += (s, e) => SwitchMode(mode);
+                var item = MenuEntry(m.ToString(), (o, e) => SwitchMode(s, mode));
+                item.Checked = s.Mode == m;
                 menu.DropDownItems.Add(item);
             }
             menu.DropDownItems.Add(new ToolStripSeparator());
-            var storage = new ToolStripMenuItem("Storage") { ForeColor = fore };
-            storage.Click += StorageMode_Click;
-            menu.DropDownItems.Add(storage);
+            menu.DropDownItems.Add(MenuEntry("Storage", (o, e) => StorageMode(s)));
             return menu;
         }
 
-        private void UpdateModeItems()
+        private void SwitchMode(DeviceSession s, HidReceiver.EspMode mode)
         {
-            bool inStorage = EsDeckDrive.FindRoot() != null;
-            foreach (var mode in new[] { _tsMenuMode, _trayMenuMode })
-            {
-                mode.Visible = !inStorage;
-                mode.Enabled = _hidConnected && !_otaRunning;
-                foreach (ToolStripItem it in mode.DropDownItems)
-                    if (it is ToolStripMenuItem mi && mi.Tag is HidReceiver.EspMode m)
-                        mi.Checked = _espMode == m;
-            }
-            foreach (var cfg in new[] { _tsMenuConfig, _trayMenuConfig })
-            {
-                cfg.Visible = !inStorage;
-                cfg.Enabled = _hidConnected && !_otaRunning && _espMode != null;
-            }
-            _tsMenuStorage.Visible = inStorage;
-            _trayMenuStorage.Visible = inStorage;
-        }
-
-        private void SwitchMode(HidReceiver.EspMode mode)
-        {
-            if (!_hidConnected || _otaRunning || _espMode == mode) return;
-            if (_receiver != null && _receiver.SendMode(mode))
-                AppendLog($"Mode: switch to {mode} requested", LogMisc);
+            if (!_sessions.Contains(s) || s.OtaRunning || s.Mode == mode) return;
+            if (s.Receiver.SendMode(mode))
+                Log(s, $"Mode: switch to {mode} requested", LogMisc);
             else
-                AppendLog($"Mode: failed to send the switch to {mode}", LogError);
+                Log(s, $"Mode: failed to send the switch to {mode}", LogError);
         }
 
         // ------------------------------------------------------------------
@@ -586,18 +792,16 @@ namespace ESDeckPC
         // ESP sends the json files on its SD card each time the menu opens.
         // Canvas: its configs live here, so it's the Canvas folder's list.
         // ------------------------------------------------------------------
-        private static readonly Color ConfigMenuFore = Color.FromArgb(220, 220, 220);
-
-        private ToolStripMenuItem BuildConfigMenu()
+        private ToolStripMenuItem BuildConfigMenu(DeviceSession s)
         {
-            var menu = new ToolStripMenuItem("Config") { ForeColor = ConfigMenuFore };
+            var menu = MenuEntry("Config");
             menu.DropDownItems.Add(ConfigInfoItem("Loading..."));   // keeps the submenu arrow
-            menu.DropDownOpening += (s, e) => FillConfigMenu(menu);
+            menu.DropDownOpening += (o, e) => FillConfigMenu(menu, s);
             return menu;
         }
 
         private static ToolStripMenuItem ConfigInfoItem(string text) =>
-            new ToolStripMenuItem(text) { Enabled = false, ForeColor = ConfigMenuFore };
+            new ToolStripMenuItem(text) { Enabled = false, ForeColor = MenuFore };
 
         private static void ShowConfigInfo(ToolStripMenuItem menu, string text)
         {
@@ -607,14 +811,14 @@ namespace ESDeckPC
 
         private static ToolStripMenuItem ConfigItem(string name, bool active, Action click)
         {
-            var item = new ToolStripMenuItem(name.Replace("&", "&&")) { ForeColor = ConfigMenuFore, Checked = active };
+            var item = new ToolStripMenuItem(name.Replace("&", "&&")) { ForeColor = MenuFore, Checked = active };
             item.Click += (s, e) => click();
             return item;
         }
 
-        private void FillConfigMenu(ToolStripMenuItem menu)
+        private void FillConfigMenu(ToolStripMenuItem menu, DeviceSession s)
         {
-            if (_espMode == HidReceiver.EspMode.Canvas)
+            if (s.Mode == HidReceiver.EspMode.Canvas)
             {
                 List<string> names;
                 try { names = CanvasPaths.ListConfigs(); }
@@ -634,25 +838,30 @@ namespace ESDeckPC
 
             ShowConfigInfo(menu, "Loading...");
             _cfgTimeout.Stop();
-            _cfgSeq++;
-            if (_receiver == null || !_receiver.SendConfigListRequest(_cfgSeq))
+            s.CfgSeq++;
+            if (!_sessions.Contains(s) || !s.Receiver.SendConfigListRequest(s.CfgSeq))
             {
+                _cfgPendingSession = null;
                 _cfgPendingMenu = null;
                 ShowConfigInfo(menu, "(no answer)");
                 return;
             }
+            _cfgPendingSession = s;
             _cfgPendingMenu = menu;
             _cfgTimeout.Start();
         }
 
-        private void OnConfigList(HidReceiver.EspConfigList list)
+        private void OnConfigList(DeviceSession s, HidReceiver.EspConfigList list)
         {
             this.BeginInvoke((Action)(() =>
             {
-                if (_cfgPendingMenu == null || list.Seq != _cfgSeq) return;   // answer to an older request
+                if (_cfgPendingMenu == null || _cfgPendingSession != s || list.Seq != s.CfgSeq)
+                    return;   // answer to an older request, or another device's
                 var menu = _cfgPendingMenu;
                 _cfgPendingMenu = null;
+                _cfgPendingSession = null;
                 _cfgTimeout.Stop();
+                if (menu.IsDisposed) return;   // menu closed and rebuilt meanwhile
 
                 if (list.Names.Count == 0) { ShowConfigInfo(menu, "(no configs)"); return; }
                 menu.DropDownItems.Clear();
@@ -661,7 +870,7 @@ namespace ESDeckPC
                     string name = list.Names[i];
                     bool isActive = i == list.Active;
                     var mode = list.Mode;
-                    menu.DropDownItems.Add(ConfigItem(name, isActive, () => SelectEspConfig(mode, name, isActive)));
+                    menu.DropDownItems.Add(ConfigItem(name, isActive, () => SelectEspConfig(s, mode, name, isActive)));
                 }
             }));
         }
@@ -670,22 +879,24 @@ namespace ESDeckPC
         {
             _cfgTimeout.Stop();
             if (_cfgPendingMenu == null) return;
-            ShowConfigInfo(_cfgPendingMenu, "(no answer)");   // not connected, or firmware without this command
+            if (!_cfgPendingMenu.IsDisposed)
+                ShowConfigInfo(_cfgPendingMenu, "(no answer)");   // not connected, or firmware without this command
             _cfgPendingMenu = null;
+            _cfgPendingSession = null;
         }
 
-        private void SelectEspConfig(HidReceiver.EspMode mode, string name, bool isActive)
+        private void SelectEspConfig(DeviceSession s, HidReceiver.EspMode mode, string name, bool isActive)
         {
-            if (isActive || !_hidConnected || _otaRunning) return;
-            if (_espMode != mode)
+            if (isActive || !_sessions.Contains(s) || s.OtaRunning) return;
+            if (s.Mode != mode)
             {
-                AppendLog($"Config: ESP left {mode}, {name} not applied", LogError);
+                Log(s, $"Config: ESP left {mode}, {name} not applied", LogError);
                 return;
             }
-            if (_receiver != null && _receiver.SendConfigSelect(mode, name))
-                AppendLog($"Config: switch {mode} to {name} requested", LogMisc);
+            if (s.Receiver.SendConfigSelect(mode, name))
+                Log(s, $"Config: switch {mode} to {name} requested", LogMisc);
             else
-                AppendLog($"Config: failed to send {name}", LogError);
+                Log(s, $"Config: failed to send {name}", LogError);
         }
 
         private void SelectCanvasConfig(string name, bool isActive)
@@ -702,33 +913,58 @@ namespace ESDeckPC
             }
         }
 
-        private void StorageMode_Click(object sender, EventArgs e)
+        // ------------------------------------------------------------------
+        // Device > Rename... / Identify: the name lives on the device (NVS),
+        // so it follows the board to any PC. Identify shows it full screen on
+        // the device for a moment -- which one is which.
+        // ------------------------------------------------------------------
+        private void Rename(DeviceSession s)
         {
-            if (_otaRunning) return;
-            if (EsDeckDrive.FindRoot() != null)
+            if (!_sessions.Contains(s) || s.OtaRunning) return;
+            if (s.Name == null)
             {
-                MessageBox.Show("ESDeck is already in Storage Mode.", "Storage Mode",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show($"{s.Label} didn't report a name -- its firmware is probably too old " +
+                                "for names. Update the firmware first.",
+                    "Rename", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (!_hidConnected)
+
+            string newName;
+            using (var dlg = new FormRename(s.Name, s.Serial))
             {
-                MessageBox.Show("ESDeck is not connected.", "Storage Mode",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                newName = dlg.DeviceName;
             }
+            if (newName == s.Name || !_sessions.Contains(s)) return;
+
+            if (s.Receiver.SendName(newName))
+                Log(s, $"Name: rename to {newName} requested", LogMisc);   // reply -> OnDeviceName
+            else
+                Log(s, "Name: failed to send the rename", LogError);
+        }
+
+        private void Identify(DeviceSession s)
+        {
+            if (!_sessions.Contains(s) || s.OtaRunning) return;
+            if (!s.Receiver.SendIdentify())
+                Log(s, "Identify: failed to send", LogError);
+        }
+
+        private void StorageMode(DeviceSession s)
+        {
+            if (!_sessions.Contains(s) || s.OtaRunning) return;
             var confirm = MessageBox.Show(
-                "Switch ESDeck to Storage Mode?\n\n" +
+                $"Switch {s.Label} to Storage Mode?\n\n" +
                 "The SD card shows up as a drive. Deck, Monitor, Media, Touchpad and Canvas " +
                 "stop until the device restarts.\n\n" +
                 "When done, use Device > Finish & Restart (or eject the drive in Windows).",
                 "Storage Mode", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes) return;
+            if (confirm != DialogResult.Yes || !_sessions.Contains(s)) return;
 
-            if (_receiver != null && _receiver.SendStorageMode())
-                AppendLog("Storage: switch requested", LogStorage);
+            if (s.Receiver.SendStorageMode())
+                Log(s, "Storage: switch requested", LogStorage);
             else
-                AppendLog("Storage: failed to send the switch request", LogError);
+                Log(s, "Storage: failed to send the switch request", LogError);
         }
 
         private void StorageFinish_Click(object sender, EventArgs e)
@@ -758,20 +994,18 @@ namespace ESDeckPC
             });
         }
 
-        private void tsMenuFirmware_Click(object sender, EventArgs e)
+        // ------------------------------------------------------------------
+        // Device > Firmware Update... (per device, over HID -- no Storage
+        // Mode / SD card)
+        // ------------------------------------------------------------------
+        private void FirmwareUpdate(DeviceSession s)
         {
-            if (_otaRunning) return;
-            if (!_hidConnected)
-            {
-                MessageBox.Show("ESDeck is not connected.", "Firmware Update",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            if (!_sessions.Contains(s) || s.OtaRunning) return;
 
             string path;
             using (var dlg = new OpenFileDialog())
             {
-                dlg.Title = "Select ESDeck firmware (.bin)";
+                dlg.Title = $"Select ESDeck firmware (.bin) for {s.Label}";
                 dlg.Filter = "Firmware image (*.bin)|*.bin";
                 if (dlg.ShowDialog() != DialogResult.OK) return;
                 path = dlg.FileName;
@@ -794,40 +1028,38 @@ namespace ESDeckPC
             }
 
             var confirm = MessageBox.Show(
-                $"Update ESDeck firmware?\n\n{Path.GetFileName(path)}\n" +
+                $"Update the firmware of {s.Label}?\n\n{Path.GetFileName(path)}\n" +
                 $"Project: {project}\nVersion: {version}\nSize: {image.Length / 1024} KB\n\n" +
                 "Don't unplug the device until it reboots.",
                 "Firmware Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes) return;
+            if (confirm != DialogResult.Yes || !_sessions.Contains(s)) return;
 
-            _otaRunning = true;
-            _canvas.Deactivate("firmware update");
-            _tsMenuFirmware.Enabled = false;
-            _trayMenuFirmware.Enabled = false;
+            s.OtaRunning = true;
+            CanvasLeave(s, "firmware update");
 
             // Keep the HID channel for the update: stop streaming Monitor /
-            // Media data (the device ignores it during the update anyway).
-            // Time sync and mode query keep running.
-            _monitor.Unsubscribe();
-            _nowPlayingSender.Unsubscribe();
-            _audioLevelSender.Unsubscribe();
-            _nowPlayingImageSender.Unsubscribe();
+            // Media data to this device (it ignores it during the update
+            // anyway). Time sync and mode query keep running.
+            MonitorUnsubscribe(s);
+            MediaUnsubscribe(s);
 
             System.Threading.Tasks.Task.Run(() =>
             {
-                bool ok = _ota.Run(image);
+                bool ok = s.Ota.Run(image);
                 BeginInvoke((Action)(() =>
                 {
-                    _otaRunning = false;
-                    _tsMenuFirmware.Enabled = true;
-                    _trayMenuFirmware.Enabled = true;
+                    s.OtaRunning = false;
                     if (!ok)
                     {
                         // Device stays on the old firmware in whatever mode it
                         // was in -- ask for it, OnModeReport re-subscribes.
-                        _receiver.SendModeQuery();
-                        AppendLog("HID: sent mode query", LogMisc);
-                        MessageBox.Show("Firmware update failed -- see the log. The device keeps its current firmware.",
+                        if (_sessions.Contains(s))
+                        {
+                            s.Receiver.SendModeQuery();
+                            Log(s, "HID: sent mode query", LogMisc);
+                        }
+                        MessageBox.Show($"Firmware update of {s.Label} failed -- see the log. " +
+                                        "The device keeps its current firmware.",
                             "Firmware Update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     }
                     // On success the device reboots; the reconnect path
@@ -973,15 +1205,17 @@ namespace ESDeckPC
             _audioLevel.Dispose();
             _audioLevelSender.Dispose();
             _canvas.Dispose();
-            _receiver.Stop();
+            foreach (var sess in _sessions) sess.Receiver.Stop();
             DiscordRpcClient.Instance.Dispose();
             notifyIcon.Visible = false;
         }
 
-        private void SetTrayConnected(bool connected)
+        private void SetTrayConnected(int count)
         {
-            notifyIcon.Icon = connected ? _trayIconOn : _trayIconOff;
-            notifyIcon.Text = connected ? "ESDeck PC - Connected" : "ESDeck PC - Disconnected";
+            notifyIcon.Icon = count > 0 ? _trayIconOn : _trayIconOff;
+            notifyIcon.Text = count == 0 ? "ESDeck PC - Disconnected"
+                            : count == 1 ? "ESDeck PC - Connected"
+                            : $"ESDeck PC - {count} devices connected";
         }
 
         [DllImport("user32.dll")]
@@ -1034,6 +1268,11 @@ namespace ESDeckPC
         // ------------------------------------------------------------------
         // Log helper
         // ------------------------------------------------------------------
+
+        /// <summary>A line about one ESDeck: "[name] text". Lines from the
+        /// shared senders / Canvas / Discord go through AppendLog as is.</summary>
+        private void Log(DeviceSession s, string text, Color color) =>
+            AppendLog($"[{s.Label}] {text}", color);
 
         private void AppendLog(string text, Color color)
         {

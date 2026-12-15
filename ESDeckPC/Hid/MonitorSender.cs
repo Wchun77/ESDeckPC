@@ -82,7 +82,7 @@ namespace ESDeckPC
             public byte GpuPower;  // NVIDIA: Load %, AMD/Intel: W (capped at 255)
         }
 
-        private readonly HidReceiver _receiver;
+        private readonly IHidSink _receiver;   // every ESDeck subscribed to Monitor (HidFanout)
 
         // Single worker thread, single Computer instance (see class remarks)
         private Thread _workerThread;
@@ -120,7 +120,7 @@ namespace ESDeckPC
 
         public event Action<string> OnLog;
 
-        public MonitorSender(HidReceiver receiver)
+        public MonitorSender(IHidSink receiver)
         {
             _receiver = receiver;
         }
@@ -594,7 +594,11 @@ namespace ESDeckPC
         /// ESP has a valid clock to display the moment it later enters
         /// Monitor mode instead of waiting for the first subscribed tick.
         /// </summary>
-        public void SendTimeNow()
+        public void SendTimeNow() => SendTimeNow(_receiver);
+
+        /// <summary>CMD_TIME to one specific ESDeck (or any sink) -- FormM
+        /// keeps every connected device's clock right, Monitor or not.</summary>
+        public void SendTimeNow(IHidSink target)
         {
             var now = DateTime.Now;
 
@@ -608,7 +612,7 @@ namespace ESDeckPC
             report[6] = (byte)now.Minute;
             report[7] = (byte)now.Second;
 
-            bool ok = _receiver.WriteReport(report);
+            bool ok = target != null && target.WriteReport(report);
             if (!ok) Log("Monitor: time sync write failed");
         }
 

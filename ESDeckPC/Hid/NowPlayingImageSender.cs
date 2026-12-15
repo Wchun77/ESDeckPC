@@ -54,7 +54,7 @@ namespace ESDeckPC
         private const int CHUNK_DATA_SIZE = 61;   // REPORT_SIZE - ID(1) - cmd(1) - gen(1) - kind(1)
         private const int MAX_JPEG_SIZE   = 60000; // must stay under ESP's HID_IMG_MAX_JPEG_SIZE (60KB) and fit a uint16 total_size
 
-        private readonly HidReceiver _receiver;
+        private readonly IHidSink _receiver;   // every ESDeck subscribed to Media (HidFanout)
         private readonly NowPlayingWatcher _watcher;
 
         private volatile bool _subscribed = false;
@@ -62,7 +62,7 @@ namespace ESDeckPC
 
         public event Action<string> OnLog;
 
-        public NowPlayingImageSender(HidReceiver receiver, NowPlayingWatcher watcher)
+        public NowPlayingImageSender(IHidSink receiver, NowPlayingWatcher watcher)
         {
             _receiver = receiver;
             _watcher = watcher;
