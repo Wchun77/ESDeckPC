@@ -24,6 +24,7 @@ namespace ESDeckPC
         private string _assetsSideIconsDir = null;
 
         private DeckPreviewPanel _preview;
+        private DeckPageEditing _editing;    // the preview's button add / edit / remove / move
         private EditorDirtyTracker _dirty;   // unsaved changes: " *" in the title, prompt before losing them
 
         // Selected sidebar entry: a page (_pageIdx) or the gear (Settings,
@@ -65,14 +66,10 @@ namespace ESDeckPC
             pnlPreview.Controls.Add(_preview);
             _preview.BringToFront();
 
-            _preview.EditButtonRequested += Preview_EditButtonRequested;
-            _preview.AddButtonRequested += Preview_AddButtonRequested;
-            _preview.ClearButtonRequested += Preview_ClearButtonRequested;
-            _preview.ReorderCompleted += (s, e) => UpdatePageList();
-            _preview.ButtonClicked += Preview_ButtonClicked;
-            _preview.MoveButtonRequested += (s, e) => MoveButton(_pageIdx, e.ButtonIndex, e.TargetPage);
+            _editing = new DeckPageEditing(this, _preview, () => _deckConfig.Pages, () => _pageIdx,
+                                           () => _assetsBackgroundsDir, () => _assetsIconsDir);
+            _editing.PagesChanged += (s, e) => RefreshSidebar();
             _preview.DragOutside += Preview_DragOutside;
-            _preview.MoveHiddenRequested += (s, target) => MoveHiddenButtons(_pageIdx, target);
 
             btnJsonNew.Click += BtnJsonNew_Click;
             btnJsonOpen.Click += BtnJsonOpen_Click;
@@ -180,7 +177,7 @@ namespace ESDeckPC
             _pageIdx = idx;
 
             _preview.AllowButtons = true;
-            SyncMoveTargets();
+            _editing.SyncMoveTargets();
             _preview.SetPage(_deckConfig.Pages[idx], _assetsBackgroundsDir, _assetsIconsDir);
             BindProps();
             RefreshSidebar();
@@ -192,28 +189,13 @@ namespace ESDeckPC
         // the end of that page; the current page stays shown.
         // ------------------------------------------------------------------
 
-        private void SyncMoveTargets()
-        {
-            var names = new List<string>();
-            var full = new List<bool>();
-            foreach (var pg in _deckConfig.Pages)
-            {
-                names.Add(pg.Name);
-                full.Add(pg.Buttons.Count >= DeckPreviewPanel.MaxButtons);
-            }
-            _preview.MoveTargetNames = names;
-            _preview.MoveTargetFull = full;
-            _preview.CurrentPageIndex = _pageIdx;
-        }
-
         private void Preview_DragOutside(object sender, DeckDragOutsideEventArgs e)
         {
             int from = _pageIdx;
             Point pt = sideView.PointToClient(e.ScreenPoint);
             int to = sideView.ClientRectangle.Contains(pt) ? sideView.HitTest(pt) : EspSidebarRenderer.HitNone;
-            e.Accept = to >= 0 && to != from && to < _deckConfig.Pages.Count &&
-                       _deckConfig.Pages[to].Buttons.Count < DeckPreviewPanel.MaxButtons;
-            if (e.Accept && e.Released) MoveButton(from, e.ButtonIndex, to);
+            e.Accept = to >= 0 && _editing.CanMoveTo(from, to);
+            if (e.Accept && e.Released) _editing.MoveButton(from, e.ButtonIndex, to);
         }
 
         /// <summary>Pages with more buttons than the ESP shows (older configs).</summary>
@@ -230,43 +212,6 @@ namespace ESDeckPC
                 "\n\nThe extra buttons are kept in the file but not shown. To move them: open the page, " +
                 "right-click the preview > Move Hidden Buttons to Page.",
                 "Deck Editor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-
-        /// <summary>Buttons past the 12th on fromPage -> end of toPage, as many as fit.</summary>
-        private void MoveHiddenButtons(int fromPage, int toPage)
-        {
-            if (fromPage < 0 || fromPage >= _deckConfig.Pages.Count) return;
-            if (toPage < 0 || toPage >= _deckConfig.Pages.Count || toPage == fromPage) return;
-            var src = _deckConfig.Pages[fromPage].Buttons;
-            var dst = _deckConfig.Pages[toPage].Buttons;
-            int moved = 0;
-            while (src.Count > DeckPreviewPanel.MaxButtons && dst.Count < DeckPreviewPanel.MaxButtons)
-            {
-                dst.Add(src[DeckPreviewPanel.MaxButtons]);
-                src.RemoveAt(DeckPreviewPanel.MaxButtons);
-                moved++;
-            }
-            if (src.Count > DeckPreviewPanel.MaxButtons)
-                MessageBox.Show($"Moved {moved}; \"{_deckConfig.Pages[toPage].Name}\" is now full. " +
-                                $"{src.Count - DeckPreviewPanel.MaxButtons} still hidden -- move them to another page.",
-                                "Deck Editor", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            _preview.SetPage(_deckConfig.Pages[fromPage], _assetsBackgroundsDir, _assetsIconsDir);
-            UpdatePageList();
-        }
-
-        private void MoveButton(int fromPage, int btnIdx, int toPage)
-        {
-            if (fromPage < 0 || fromPage >= _deckConfig.Pages.Count) return;
-            if (toPage < 0 || toPage >= _deckConfig.Pages.Count || toPage == fromPage) return;
-            if (_deckConfig.Pages[toPage].Buttons.Count >= DeckPreviewPanel.MaxButtons) return;   // full
-            var src = _deckConfig.Pages[fromPage];
-            if (btnIdx < 0 || btnIdx >= src.Buttons.Count) return;
-
-            var btn = src.Buttons[btnIdx];
-            src.Buttons.RemoveAt(btnIdx);
-            _deckConfig.Pages[toPage].Buttons.Add(btn);
-            _preview.SetPage(src, _assetsBackgroundsDir, _assetsIconsDir);
-            UpdatePageList();   // button counts in the list
         }
 
         // ------------------------------------------------------------------
@@ -325,7 +270,7 @@ namespace ESDeckPC
             var page = CurrentPage;
             if (_binding || page == null) return;
             page.Name = txtPageName.Text;
-            SyncMoveTargets();   // names in the preview's Move to Page menu
+            _editing.SyncMoveTargets();   // names in the preview's Move to Page menu
             RefreshSidebar();    // a button without a side icon shows the name
         }
 
@@ -407,120 +352,6 @@ namespace ESDeckPC
                 menu.Items.Add(itemDel);
             }
             menu.Show(e.ScreenPoint);
-        }
-
-        // ------------------------------------------------------------------
-        // Preview events -> Button editor
-        // ------------------------------------------------------------------
-
-        private void Preview_EditButtonRequested(object sender, int btnIdx)
-        {
-            int pageIdx = _pageIdx;
-            if (pageIdx < 0 || pageIdx >= _deckConfig.Pages.Count) return;
-            OpenButtonEditor(_deckConfig.Pages[pageIdx], btnIdx);
-        }
-
-        private void Preview_AddButtonRequested(object sender, EventArgs e)
-        {
-            int pageIdx = _pageIdx;
-            if (pageIdx < 0 || pageIdx >= _deckConfig.Pages.Count) return;
-
-            var page = _deckConfig.Pages[pageIdx];
-            if (page.Buttons.Count >= DeckPreviewPanel.MaxButtons) return;   // menu item is disabled anyway
-            var newBtn = new DeckButton { Label = "", Action = "launch" };
-            page.Buttons.Add(newBtn);
-
-            int newIdx = page.Buttons.Count - 1;
-            using (var dlg = new FormDeckButtonEditor(newBtn, true, _assetsIconsDir))
-            {
-                if (dlg.ShowDialog() == DialogResult.OK)
-                {
-                    _preview.SetPage(page, _assetsBackgroundsDir, _assetsIconsDir);
-                    UpdatePageList();
-                }
-                else
-                {
-                    // User cancelled: remove the button that was tentatively added
-                    page.Buttons.RemoveAt(newIdx);
-                }
-            }
-        }
-
-        private void Preview_ClearButtonRequested(object sender, int btnIdx)
-        {
-            int pageIdx = _pageIdx;
-            if (pageIdx < 0 || pageIdx >= _deckConfig.Pages.Count) return;
-            var page = _deckConfig.Pages[pageIdx];
-            if (btnIdx < 0 || btnIdx >= page.Buttons.Count) return;
-
-            var result = MessageBox.Show(
-                $"Remove button \"{page.Buttons[btnIdx].Label}\"?", "ESDeck PC",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-            if (result != DialogResult.Yes) return;
-
-            page.Buttons.RemoveAt(btnIdx);
-            _preview.SetPage(page, _assetsBackgroundsDir, _assetsIconsDir);
-            UpdatePageList();
-        }
-
-        private void Preview_ButtonClicked(object sender, int btnIdx)
-        {
-            int pageIdx = _pageIdx;
-            if (pageIdx < 0 || pageIdx >= _deckConfig.Pages.Count) return;
-            var page = _deckConfig.Pages[pageIdx];
-            if (btnIdx < 0 || btnIdx >= page.Buttons.Count) return;
-
-            var button = page.Buttons[btnIdx];
-            string action = button.Action?.ToLower();
-
-            switch (action)
-            {
-                case "launch":
-                case "media":
-                case "discord":
-                case "mouse_click":
-                    string result = ActionExecutor.Run(button);
-                    if (result != null && result.Contains("failed"))
-                    {
-                        MessageBox.Show(result, "Action failed",
-                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                    break;
-
-                case "hotkey":
-                case "sequence":
-                case "scroll":
-                case "text":
-                case "paste":
-                case "power":
-                    MessageBox.Show(
-                        $"Action \"{button.Action}\" is not supported in preview mode.",
-                        "Not supported",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Information);
-                    break;
-
-                default:
-                    if (!string.IsNullOrEmpty(action))
-                    {
-                        MessageBox.Show(
-                            $"Unknown action \"{button.Action}\".",
-                            "Not supported",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
-                    }
-                    break;
-            }
-        }
-
-        private void OpenButtonEditor(DeckPage page, int btnIdx)
-        {
-            var button = page.Buttons[btnIdx];
-            using (var dlg = new FormDeckButtonEditor(button, false, _assetsIconsDir))
-            {
-                if (dlg.ShowDialog() == DialogResult.OK)
-                    _preview.SetPage(page, _assetsBackgroundsDir, _assetsIconsDir);
-            }
         }
 
         // ------------------------------------------------------------------
@@ -678,7 +509,7 @@ namespace ESDeckPC
         /// <summary>Pages or their buttons changed: refresh the move targets and the sidebar.</summary>
         private void UpdatePageList()
         {
-            SyncMoveTargets();
+            _editing.SyncMoveTargets();
             RefreshSidebar();
         }
 
