@@ -808,15 +808,13 @@ namespace ESDeckPC
             {
                 var mode = m;
                 bool ok = s.Receiver.ModeAvailable(m);
-                var item = MenuEntry(ok ? m.ToString() : $"{m} (needs SD card)",
-                                     (o, e) => SwitchMode(s, mode), ok);
+                var item = MenuEntry(m.ToString(), (o, e) => SwitchMode(s, mode), ok);
                 item.Checked = s.Mode == m;
                 menu.DropDownItems.Add(item);
             }
             menu.DropDownItems.Add(new ToolStripSeparator());
             bool storageOk = s.Receiver.StorageAvailable;
-            menu.DropDownItems.Add(MenuEntry(storageOk ? "Storage" : "Storage (needs SD card)",
-                                             (o, e) => StorageMode(s), storageOk));
+            menu.DropDownItems.Add(MenuEntry("Storage", (o, e) => StorageMode(s), storageOk));
             return menu;
         }
 
