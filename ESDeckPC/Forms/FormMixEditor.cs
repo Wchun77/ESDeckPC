@@ -9,11 +9,11 @@ using Newtonsoft.Json;
 namespace ESDeckPC
 {
     /// <summary>
-    /// Mix editor: arranges pages taken from the other modes' configs into one
-    /// sidebar (config\mix\&lt;name&gt;.json, see MixConfig). It only picks and
-    /// orders pages -- their content is edited in their own editors, and the
-    /// preview here draws each page with that mode's own renderer, read from
-    /// the SD card at the time.
+    /// Mix editor: config\mix\&lt;name&gt;.json, a sidebar of pages of any kind
+    /// that the file holds itself (see MixConfig) -- Deck pages with their
+    /// buttons, Monitor pages, the Clock, Media, Touchpad. Each page is edited
+    /// with its own mode's panel and previewed with its own renderer; images
+    /// come from the SD card's assets folders.
     /// </summary>
     public partial class FormMixEditor : Form
     {
@@ -26,17 +26,21 @@ namespace ESDeckPC
 
         // SD card root (holds config\ and assets\): from _jsonPath when it is
         // "...\config\mix\xxx.json", else the ESDeck drive in Storage Mode.
-        // Null = unknown -- nothing to list or preview.
+        // Null = unknown -- images can't be listed or previewed.
         private string _root = null;
 
-        private UC_MixPageSettings _ucPage = null;
+        private UC_SideIconField _ucSideIcon = null;
         private UC_MonitorSettingsPanel _ucSettings = null;   // same bg_image-only panel Monitor uses
         private readonly MonitorSettingsCfg _settingsProxy = new MonitorSettingsCfg();
         private bool _settingsBound = false;
-        private UC_SideIconField _ucSideIcon = null;
+        private UC_MediaBgPanel _ucBg = null;                 // Deck / Media / Touchpad page background
+        private UC_MonitorPageSettings _ucMonPage = null;
+        private UC_MonitorClockSettings _ucClock = null;
+        private DeckPageEditing _deckEditing;
 
-        private MixPageCfg _selected = null;     // entry shown, null when Settings (or nothing)
+        private MixPage _selected = null;        // page shown, null when Settings (or nothing)
         private bool _settingsSelected = false;
+        private bool _binding = false;           // filling the panel: don't write back
         private Bitmap _previewBmp = null;
         private EditorDirtyTracker _dirty;
 
@@ -88,12 +92,19 @@ namespace ESDeckPC
             sideView.ItemClick += SideView_ItemClick;
             sideView.ItemMenu += SideView_ItemMenu;
             sideView.ItemMoved += SideView_ItemMoved;
-            sideView.AddClick += (s, e) => AddNewPage();
+            sideView.AddClick += (s, e) => ShowAddMenu(Cursor.Position);
 
             _ucSideIcon = new UC_SideIconField { Dock = DockStyle.Top };
             _ucSideIcon.Changed += SideIcon_Changed;
 
-            _root = EsDeckDrive.FindRoot();   // a new config can pick pages right away
+            // Deck pages: the same button editing as the Deck editor, buttons
+            // move between this Mix's Deck pages.
+            _deckEditing = new DeckPageEditing(this, deckPreview, DeckPages, CurrentDeckIndex,
+                                               () => BgDir, () => IconsDir);
+            _deckEditing.PagesChanged += (s, e) => { RefreshSidebar(); UpdateDeckStatus(); };
+            deckPreview.DragOutside += DeckPreview_DragOutside;
+
+            _root = EsDeckDrive.FindRoot();   // images can be picked right away
             ShowSettingsPage();
 
             _dirty = new EditorDirtyTracker(this, () => _cfg, TitleText, ReadUiIntoConfig);
@@ -104,15 +115,16 @@ namespace ESDeckPC
         // Sidebar (sideView): the ESP's Mix sidebar as the page list.
         //   click        page / gear -> its settings
         //   drag         reorder
-        //   "+"          add a page (until MixConfig.MaxPages)
-        //   right click  Delete / Add Page
+        //   "+"          add a page (choose its type)
+        //   right click  Rename / Delete / Add Page
+        // A Deck button dragged out of the preview onto another Deck page
+        // moves there.
         // ------------------------------------------------------------------
 
         private void RefreshSidebar()
         {
             var items = _cfg.Pages
-                .Select(p => new SidebarItem(EspSidebarRenderer.Resolve(SideIconsDir, MixRefs.EffectiveSideIcon(_root, p)),
-                                             MixRefs.Label(p)))
+                .Select(p => new SidebarItem(EspSidebarRenderer.Resolve(SideIconsDir, p.SideIcon), p.Label))
                 .ToList();
             int sel = _settingsSelected || _selected == null ? -1 : _cfg.Pages.IndexOf(_selected);
             sideView.AllowAdd = _cfg.Pages.Count < MixConfig.MaxPages;
@@ -132,13 +144,19 @@ namespace ESDeckPC
             if (e.Index >= 0 && e.Index < _cfg.Pages.Count)
             {
                 var page = _cfg.Pages[e.Index];
+                if (CanRename(page))
+                {
+                    var miRename = new ToolStripMenuItem("Rename...");
+                    miRename.Click += (s, ev) => RenamePage(page);
+                    cms.Items.Add(miRename);
+                }
                 var miDelete = new ToolStripMenuItem("Delete");
                 miDelete.Click += (s, ev) => DeletePage(page);
                 cms.Items.Add(miDelete);
                 cms.Items.Add(new ToolStripSeparator());
             }
             var miAdd = new ToolStripMenuItem("Add Page") { Enabled = _cfg.Pages.Count < MixConfig.MaxPages };
-            miAdd.Click += (s, ev) => AddNewPage();
+            foreach (var item in AddPageItems()) miAdd.DropDownItems.Add(item);
             cms.Items.Add(miAdd);
             cms.Show(e.ScreenPoint);
         }
@@ -148,14 +166,16 @@ namespace ESDeckPC
             var page = _cfg.Pages[e.From];
             _cfg.Pages.RemoveAt(e.From);
             _cfg.Pages.Insert(e.To, page);
+            if (_selected?.Type == MixPage.TypeDeck) _deckEditing.SyncMoveTargets();   // Deck page order changed
             RefreshSidebar();
         }
 
         private void SideIcon_Changed(object sender, EventArgs e)
         {
+            if (_binding) return;
             string name = _ucSideIcon.FileName;
             if (_settingsSelected) _cfg.Settings.SideIcon = name;
-            else if (_selected != null) _selected.SideIcon = string.IsNullOrEmpty(name) ? null : name;
+            else if (_selected != null) _selected.SideIcon = name;
             RefreshSidebar();
         }
 
@@ -164,10 +184,12 @@ namespace ESDeckPC
         {
             pnlSettingsHost.SuspendLayout();
             pnlSettingsHost.Controls.Clear();
-            pnlSettingsHost.Controls.Add(uc);
+            if (uc != null) pnlSettingsHost.Controls.Add(uc);
             pnlSettingsHost.Controls.Add(_ucSideIcon);   // added last = docked first = on top
             pnlSettingsHost.ResumeLayout();
-            _ucSideIcon.Bind(sideIcon, SideIconsDir, fallbackText);
+            _binding = true;
+            try { _ucSideIcon.Bind(sideIcon ?? "", SideIconsDir, fallbackText); }
+            finally { _binding = false; }
         }
 
         private ContextMenuStrip BuildDarkMenu()
@@ -194,10 +216,40 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // Add / Delete page
+        // Add / Rename / Delete page
         // ------------------------------------------------------------------
 
-        private void AddNewPage()
+        private bool HasClock => _cfg.Pages.Any(p => p.Type == MixPage.TypeClock);
+
+        private static bool CanRename(MixPage p) => p.Deck != null || p.Monitor != null || p.Plain != null;
+
+        private List<ToolStripItem> AddPageItems()
+        {
+            bool room = _cfg.Pages.Count < MixConfig.MaxPages;
+            ToolStripMenuItem Item(string text, string type, bool enabled = true)
+            {
+                var mi = new ToolStripMenuItem(text) { Enabled = room && enabled, ForeColor = ColMenuFore };
+                mi.Click += (s, e) => AddPage(type);
+                return mi;
+            }
+            return new List<ToolStripItem>
+            {
+                Item("Deck Page", MixPage.TypeDeck),
+                Item("Monitor Page", MixPage.TypeMonitor),
+                Item("Clock", MixPage.TypeClock, !HasClock),   // one Clock look per Mix (ui_mix.h)
+                Item("Media", MixPage.TypeMedia),
+                Item("Touchpad", MixPage.TypeTouchpad),
+            };
+        }
+
+        private void ShowAddMenu(Point screenPoint)
+        {
+            var cms = BuildDarkMenu();
+            cms.Items.AddRange(AddPageItems().ToArray());
+            cms.Show(screenPoint);
+        }
+
+        private void AddPage(string type)
         {
             if (_cfg.Pages.Count >= MixConfig.MaxPages)
             {
@@ -206,55 +258,124 @@ namespace ESDeckPC
                 return;
             }
 
-            // Default: the first Deck page found, adjusted in the panel.
-            var page = new MixPageCfg { Mode = MixPageCfg.ModeDeck };
-            page.Config = MixRefs.ListConfigs(_root, page.Mode).FirstOrDefault() ?? "";
-            page.Page = MixRefs.ListPages(_root, page).FirstOrDefault();
+            MixPage page;
+            switch (type)
+            {
+                case MixPage.TypeDeck:
+                case MixPage.TypeMonitor:
+                {
+                    string name = FormPageNamePrompt.Show(this, "New page", $"Page {_cfg.Pages.Count + 1}");
+                    if (string.IsNullOrWhiteSpace(name)) return;
+                    page = type == MixPage.TypeDeck ? MixPage.NewDeck(name) : MixPage.NewMonitor(name);
+                    break;
+                }
+                case MixPage.TypeClock:
+                    if (HasClock) return;
+                    page = MixPage.NewClock();
+                    break;
+                case MixPage.TypeMedia:
+                    page = MixPage.NewMedia();
+                    break;
+                default:
+                    page = MixPage.NewTouchpad();
+                    break;
+            }
             _cfg.Pages.Add(page);
             ShowEntry(page);
         }
 
-        private void DeletePage(MixPageCfg page)
+        private void RenamePage(MixPage page)
         {
-            var result = MessageBox.Show(this, $"Remove \"{MixRefs.Label(page)}\" from this Mix?\n\n" +
-                                         "(Only the reference -- the page stays in its own config.)",
+            bool plain = page.Plain != null;
+            string current = page.Deck?.Name ?? page.Monitor?.Name ?? page.Plain?.Name ?? "";
+            string name = FormPageNamePrompt.Show(this, plain ? "Page name (empty = type name)" : "Rename page", current);
+            if (name == null) return;
+            name = name.Trim();
+            if (!plain && name.Length == 0) return;
+
+            ReadUiIntoConfig();
+            if (page.Deck != null) page.Deck.Name = name;
+            else if (page.Monitor != null) page.Monitor.Name = name;
+            else page.Plain.Name = name.Length == 0 ? null : name;
+
+            if (page == _selected) ShowEntry(page);   // the panel shows the name
+            else RefreshSidebar();
+        }
+
+        private void DeletePage(MixPage page)
+        {
+            var result = MessageBox.Show(this, $"Delete page \"{page.Label}\"?",
                                          "Confirm delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (result != DialogResult.Yes) return;
 
+            ReadUiIntoConfig();
+            int idx = _cfg.Pages.IndexOf(page);
             _cfg.Pages.Remove(page);
             if (_selected == page)
             {
-                _selected = null;
-                if (_cfg.Pages.Count > 0) ShowEntry(_cfg.Pages[0]);
+                _selected = null;   // don't let ReadUiIntoConfig write the panel into the deleted page
+                if (_cfg.Pages.Count > 0) ShowEntry(_cfg.Pages[Math.Min(idx, _cfg.Pages.Count - 1)]);
                 else ShowSettingsPage();
             }
             else
+            {
+                if (_selected?.Type == MixPage.TypeDeck) _deckEditing.SyncMoveTargets();
                 RefreshSidebar();
+            }
         }
 
         // ------------------------------------------------------------------
         // Entry switching -- a page / Settings, each with its own panel and
-        // the Side Icon field above it.
+        // the Side Icon field above it:
+        //   Deck / Media / Touchpad  background (Deck: buttons in the preview)
+        //   Monitor                  background + cells (Monitor's own panel)
+        //   Clock                    Monitor's Clock panel
         // ------------------------------------------------------------------
 
-        private void ShowEntry(MixPageCfg page)
+        private void ShowEntry(MixPage page)
         {
             ReadUiIntoConfig();
             _selected = page;
             _settingsSelected = false;
 
-            if (_ucPage == null)
+            switch (page.Type)
             {
-                _ucPage = new UC_MixPageSettings { Dock = DockStyle.Top };
-                _ucPage.Changed += (s, e) =>
-                {
-                    if (_selected != null) _ucSideIcon.Bind(_selected.SideIcon ?? "", SideIconsDir, MixRefs.Label(_selected));
-                    RefreshPreview();
-                };
-            }
+                case MixPage.TypeMonitor:
+                    if (_ucMonPage == null)
+                    {
+                        _ucMonPage = new UC_MonitorPageSettings { Dock = DockStyle.Top };
+                        _ucMonPage.PreviewInvalidated += (s, e) => RefreshPreview();
+                    }
+                    HostPanel(_ucMonPage, page.SideIcon, page.Label);
+                    _ucMonPage.ApplyConfig(page.Monitor, BgDir);
+                    break;
 
-            HostPanel(_ucPage, page.SideIcon ?? "", MixRefs.Label(page));
-            _ucPage.Bind(page, _root);
+                case MixPage.TypeClock:
+                    if (_ucClock == null)
+                    {
+                        _ucClock = new UC_MonitorClockSettings { Dock = DockStyle.Top };
+                        _ucClock.PreviewInvalidated += (s, e) => RefreshPreview();
+                    }
+                    HostPanel(_ucClock, page.SideIcon, page.Label);
+                    _ucClock.ApplyConfig(page.Clock, BgDir, ClockFontsDir);
+                    break;
+
+                case MixPage.TypeDeck:
+                case MixPage.TypeMedia:
+                case MixPage.TypeTouchpad:
+                    if (_ucBg == null)
+                    {
+                        _ucBg = new UC_MediaBgPanel { Dock = DockStyle.Top };
+                        _ucBg.PreviewInvalidated += (s, e) => RefreshPreview();
+                    }
+                    HostPanel(_ucBg, page.SideIcon, page.Label);
+                    _ucBg.ApplyConfig(PageBg(page), BgDir, MixPage.TypeName(page.Type) + " Background");
+                    break;
+
+                default:   // unknown type: side icon only
+                    HostPanel(null, page.SideIcon, page.Label);
+                    break;
+            }
             RefreshPreview();
         }
 
@@ -277,6 +398,46 @@ namespace ESDeckPC
             _settingsBound = true;
             RefreshPreview();
         }
+
+        private static string PageBg(MixPage p) => p.Deck?.BgImage ?? p.Plain?.BgImage ?? "";
+
+        private static void SetPageBg(MixPage p, string bg)
+        {
+            if (p.Deck != null) p.Deck.BgImage = bg ?? "";
+            else if (p.Plain != null) p.Plain.BgImage = bg ?? "";
+        }
+
+        // ------------------------------------------------------------------
+        // Deck pages -- DeckPageEditing works on this Mix's Deck pages only.
+        // ------------------------------------------------------------------
+
+        private IList<DeckPage> DeckPages() =>
+            _cfg.Pages.Where(p => p.Deck != null).Select(p => p.Deck).ToList();
+
+        private int CurrentDeckIndex() =>
+            _settingsSelected || _selected?.Deck == null ? -1 : DeckPages().IndexOf(_selected.Deck);
+
+        private void DeckPreview_DragOutside(object sender, DeckDragOutsideEventArgs e)
+        {
+            int from = CurrentDeckIndex();
+            Point pt = sideView.PointToClient(e.ScreenPoint);
+            int hit = sideView.ClientRectangle.Contains(pt) ? sideView.HitTest(pt) : EspSidebarRenderer.HitNone;
+            int to = hit >= 0 && hit < _cfg.Pages.Count && _cfg.Pages[hit].Deck != null
+                     ? DeckPages().IndexOf(_cfg.Pages[hit].Deck) : -1;
+            e.Accept = from >= 0 && to >= 0 && _deckEditing.CanMoveTo(from, to);
+            if (e.Accept && e.Released) _deckEditing.MoveButton(from, e.ButtonIndex, to);
+        }
+
+        private void UpdateDeckStatus()
+        {
+            var page = _settingsSelected ? null : _selected?.Deck;
+            if (page != null)
+                SetStatus($"Deck: {page.Name}  |  {page.Buttons.Count}/{DeckPreviewPanel.MaxButtons} buttons" + BgNote(page.BgImage));
+        }
+
+        private string BgNote(string bg) =>
+            !string.IsNullOrEmpty(bg) && BgDir != null && !File.Exists(Path.Combine(BgDir, bg))
+                ? "  [bg image not found on disk]" : "";
 
         // ------------------------------------------------------------------
         // JSON handlers
@@ -306,10 +467,11 @@ namespace ESDeckPC
                 dlg.FileName = "mix.json";
                 dlg.InitialDirectory = DialogDir() ?? "";
                 if (dlg.ShowDialog() != DialogResult.OK) return;
+                _selected = null;
+                _settingsBound = false;
                 _cfg = new MixConfig();
                 _jsonPath = dlg.FileName;
                 ResolveRootFromJsonPath();
-                _settingsBound = false;
                 ShowSettingsPage();
                 UpdateJsonPathLabel();
                 _dirty.MarkSaved();
@@ -330,16 +492,25 @@ namespace ESDeckPC
                     var cfg = JsonConvert.DeserializeObject<MixConfig>(
                                   File.ReadAllText(dlg.FileName)) ?? new MixConfig();
                     if (cfg.Settings == null) cfg.Settings = new MixSettingsCfg();
-                    if (cfg.Pages == null) cfg.Pages = new List<MixPageCfg>();
+                    if (cfg.Pages == null) cfg.Pages = new List<MixPage>();
+                    cfg.Pages.RemoveAll(p => p == null);
+
+                    _selected = null;          // nothing of the old file is written back
+                    _settingsBound = false;
                     _cfg = cfg;
                     _jsonPath = dlg.FileName;
                     ResolveRootFromJsonPath();
-                    _settingsBound = false;
-                    _selected = null;
                     if (_cfg.Pages.Count > 0) ShowEntry(_cfg.Pages[0]);
                     else ShowSettingsPage();
                     UpdateJsonPathLabel();
                     _dirty.MarkSaved();
+
+                    int unknown = _cfg.Pages.Count(p => p.Unknown != null);
+                    if (unknown > 0)
+                        MessageBox.Show(this,
+                            $"{unknown} page(s) have no known \"type\" (an older Mix file, made before " +
+                            "Mix kept its own pages?). They're kept as they are, but the device leaves them out.",
+                            "Mix Editor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
                 catch (Exception ex)
                 {
@@ -381,9 +552,7 @@ namespace ESDeckPC
                 ReadUiIntoConfig();
                 File.WriteAllText(_jsonPath,
                     JsonConvert.SerializeObject(_cfg, Formatting.Indented));
-                int bad = _cfg.Pages.Count(p => MixRefs.Problem(_root, p) != null);
-                SetStatus(bad == 0 ? $"Saved: {Path.GetFileName(_jsonPath)}"
-                                   : $"Saved: {Path.GetFileName(_jsonPath)} -- {bad} page(s) the device will leave out");
+                SetStatus($"Saved: {Path.GetFileName(_jsonPath)}");
                 _dirty.MarkSaved();
                 return true;
             }
@@ -419,8 +588,8 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // Preview -- each page drawn by its own mode's renderer, from the
-        // referenced config as it is on the card right now.
+        // Preview -- each page drawn by its own mode's renderer; a Deck page
+        // is the Deck editor's interactive preview.
         // ------------------------------------------------------------------
 
         private void RefreshPreview()
@@ -431,7 +600,7 @@ namespace ESDeckPC
             if (_settingsSelected)
             {
                 ShowBitmap(MonitorPageRenderer.RenderBackgroundOnly(_ucSettings?.BgBitmap));
-                SetStatus("Settings");
+                SetStatus("Settings" + BgNote(_cfg.Settings.BgImage));
                 return;
             }
             if (_selected == null)
@@ -441,73 +610,43 @@ namespace ESDeckPC
                 return;
             }
 
-            string problem = MixRefs.Problem(_root, _selected);
-            if (problem != null)
+            switch (_selected.Type)
             {
-                ShowBitmap(TouchpadPreviewRenderer.RenderNoPreview(problem));
-                SetStatus($"Not shown on the device: {problem}");
-                return;
-            }
+                case MixPage.TypeDeck:
+                    deckPreview.AllowButtons = true;
+                    _deckEditing.SyncMoveTargets();
+                    deckPreview.SetPage(_selected.Deck, BgDir, IconsDir);
+                    deckPreview.Visible = true;
+                    picPreview.Visible = false;
+                    UpdateDeckStatus();
+                    return;
 
-            string path = MixRefs.ConfigPath(_root, _selected);
-            Bitmap bmp = null;
-            switch (_selected.Mode)
-            {
-                case MixPageCfg.ModeDeck:
-                {
-                    var page = MixRefs.Load<DeckConfig>(path)?.Pages?.FirstOrDefault(x => x.Name == _selected.Page);
-                    if (page != null)
-                    {
-                        deckPreview.SetPage(page, BgDir, IconsDir);
-                        deckPreview.Visible = true;
-                        picPreview.Visible = false;
-                        SetStatus($"Deck: {_selected.Config} / {_selected.Page}");
-                        return;
-                    }
-                    break;
-                }
-                case MixPageCfg.ModeMonitor:
-                {
-                    var cfg = MixRefs.Load<MonitorConfig>(path);
-                    if (cfg == null) break;
-                    if (_selected.Page == MixPageCfg.ClockPage)
-                    {
-                        using (var bg = LoadBg(cfg.Clock.BgImage))
-                        using (var ft = LoadFont(cfg.Clock.FontTime))
-                        using (var fs = LoadFont(cfg.Clock.FontSec))
-                        using (var fd = LoadFont(cfg.Clock.FontDate))
-                            bmp = MonitorClockRenderer.Render(cfg.Clock, ft, fs, fd, bg);
-                    }
-                    else
-                    {
-                        var page = cfg.Pages?.FirstOrDefault(x => x.Name == _selected.Page);
-                        if (page != null)
-                            using (var bg = LoadBg(page.BgImage))
-                                bmp = MonitorPageRenderer.Render(page, bg);
-                    }
-                    break;
-                }
-                case MixPageCfg.ModeMedia:
-                {
-                    var cfg = MixRefs.Load<MediaConfig>(path);
-                    if (cfg != null)
-                        using (var bg = LoadBg(cfg.BgImage))
-                            bmp = MediaPreviewRenderer.Render(bg);
-                    break;
-                }
-                case MixPageCfg.ModeTouchpad:
-                {
-                    var cfg = MixRefs.Load<TouchpadConfig>(path);
-                    if (cfg != null)
-                        using (var bg = LoadBg(cfg.BgImage))
-                            bmp = TouchpadPreviewRenderer.Render(bg);
-                    break;
-                }
-            }
+                case MixPage.TypeMonitor:
+                    ShowBitmap(MonitorPageRenderer.Render(_selected.Monitor, _ucMonPage?.BgBitmap));
+                    SetStatus($"Monitor: {_selected.Monitor.Name}" + BgNote(_selected.Monitor.BgImage));
+                    return;
 
-            ShowBitmap(bmp ?? TouchpadPreviewRenderer.RenderNoPreview("Cannot read " + _selected.Config));
-            SetStatus(_selected.HasPages ? $"{_selected.Mode}: {_selected.Config} / {MixRefs.Label(_selected)}"
-                                         : $"{_selected.Mode}: {_selected.Config}");
+                case MixPage.TypeClock:
+                    ShowBitmap(MonitorClockRenderer.Render(_selected.Clock, _ucClock?.FontTime, _ucClock?.FontSec,
+                                                           _ucClock?.FontDate, _ucClock?.BgBitmap));
+                    SetStatus("Clock" + BgNote(_selected.Clock.BgImage));
+                    return;
+
+                case MixPage.TypeMedia:
+                    ShowBitmap(MediaPreviewRenderer.Render(_ucBg?.BgBitmap));
+                    SetStatus("Media" + BgNote(_selected.Plain.BgImage));
+                    return;
+
+                case MixPage.TypeTouchpad:
+                    ShowBitmap(TouchpadPreviewRenderer.Render(_ucBg?.BgBitmap));
+                    SetStatus("Touchpad" + BgNote(_selected.Plain.BgImage));
+                    return;
+
+                default:
+                    ShowBitmap(TouchpadPreviewRenderer.RenderNoPreview($"Unknown page type \"{_selected.Type}\""));
+                    SetStatus("The device leaves this page out");
+                    return;
+            }
         }
 
         private void ShowBitmap(Bitmap bmp)
@@ -520,40 +659,37 @@ namespace ESDeckPC
             picPreview.Image = _previewBmp;
         }
 
-        /// <summary>Copy of a background (the file isn't kept open), null if none.</summary>
-        private Bitmap LoadBg(string name)
-        {
-            if (BgDir == null || string.IsNullOrEmpty(name)) return null;
-            var p = Path.Combine(BgDir, name);
-            if (!File.Exists(p)) return null;
-            try
-            {
-                using (var tmp = new Bitmap(p))
-                    return new Bitmap(tmp);
-            }
-            catch { return null; }
-        }
-
-        private FontBinLoader LoadFont(string name)
-        {
-            if (ClockFontsDir == null || string.IsNullOrEmpty(name)) return null;
-            var p = Path.Combine(ClockFontsDir, name);
-            if (!File.Exists(p)) return null;
-            try { return FontBinLoader.Load(p); }
-            catch { return null; }
-        }
-
         private void SetStatus(string msg) => lblStatus.Text = msg;
 
         // ------------------------------------------------------------------
-        // Config <-> UI sync (the page panel writes straight into its entry)
+        // Config <-> UI sync: the shown panel back into its page / Settings
         // ------------------------------------------------------------------
 
         private void ReadUiIntoConfig()
         {
-            if (_ucSettings == null || !_settingsBound) return;
-            _ucSettings.ReadConfig(_settingsProxy);
-            _cfg.Settings.BgImage = _settingsProxy.BgImage;
+            if (_settingsSelected)
+            {
+                if (_ucSettings == null || !_settingsBound) return;
+                _ucSettings.ReadConfig(_settingsProxy);
+                _cfg.Settings.BgImage = _settingsProxy.BgImage;
+                return;
+            }
+            var page = _selected;
+            if (page == null) return;
+            switch (page.Type)
+            {
+                case MixPage.TypeMonitor:
+                    if (_ucMonPage != null && _ucMonPage.BoundPage == page.Monitor) _ucMonPage.ReadConfig(page.Monitor);
+                    break;
+                case MixPage.TypeClock:
+                    _ucClock?.ReadConfig(page.Clock);
+                    break;
+                case MixPage.TypeDeck:
+                case MixPage.TypeMedia:
+                case MixPage.TypeTouchpad:
+                    if (_ucBg != null) SetPageBg(page, _ucBg.ReadBgImage());
+                    break;
+            }
         }
 
         // ------------------------------------------------------------------

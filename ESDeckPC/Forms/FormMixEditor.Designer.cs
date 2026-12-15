@@ -174,7 +174,6 @@
             // deckPreview
             // 
             this.deckPreview.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(34)))), ((int)(((byte)(34)))), ((int)(((byte)(34)))));
-            this.deckPreview.Enabled = false;
             this.deckPreview.Location = new System.Drawing.Point(93, 11);
             this.deckPreview.Name = "deckPreview";
             this.deckPreview.Size = new System.Drawing.Size(720, 480);

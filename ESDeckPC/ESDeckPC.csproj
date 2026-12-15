@@ -262,12 +262,6 @@
     <Compile Include="Controls\EspSidebarView.cs">
       <SubType>Component</SubType>
     </Compile>
-    <Compile Include="Controls\UC_MixPageSettings.cs">
-      <SubType>UserControl</SubType>
-    </Compile>
-    <Compile Include="Controls\UC_MixPageSettings.Designer.cs">
-      <DependentUpon>UC_MixPageSettings.cs</DependentUpon>
-    </Compile>
     <Compile Include="Controls\UC_SideIconField.cs">
       <SubType>UserControl</SubType>
     </Compile>

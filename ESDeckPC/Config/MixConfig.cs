@@ -1,22 +1,25 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace ESDeckPC
 {
     // ------------------------------------------------------------------
     // Mix mode config -- config/mix/<name>.json on the SD card, mirrors
-    // ESDeck's ui_mix.h. Pages aren't copied in: each entry refers to a
-    // page of another mode's config (by file and page name), so editing
-    // that page in its own editor shows up in Mix too.
+    // ESDeck's ui_mix.h. The file holds every page itself (it doesn't use
+    // the other modes' configs); a page is that mode's own page object plus
+    // "type":
     //
-    //   mode      "deck" / "monitor" / "media" / "touchpad"
-    //   config    file name under config/<mode>
-    //   page      Deck / Monitor page name, "@clock" = Monitor's Clock;
-    //             not used for Media / Touchpad (one page each)
-    //   side_icon optional; empty = the page's own side icon
+    //   deck      a Deck page       (name, bg_image, side_icon, buttons)
+    //   monitor   a Monitor page    (name, bg_image, side_icon, cells)
+    //   clock     Monitor's Clock   (bg_image, side_icon, fonts, colors...)
+    //   media     Media player card (name, bg_image, side_icon)
+    //   touchpad  Touchpad          (name, bg_image, side_icon)
+    //
+    // Images come from the SD card's assets folders, same as the other
+    // modes. One Clock per Mix (the device shows a second one with the
+    // first one's look).
     // ------------------------------------------------------------------
 
     public class MixConfig
@@ -29,7 +32,7 @@ namespace ESDeckPC
         public MixSettingsCfg Settings { get; set; } = new MixSettingsCfg();
 
         [JsonProperty("pages")]
-        public List<MixPageCfg> Pages { get; set; } = new List<MixPageCfg>();
+        public List<MixPage> Pages { get; set; } = new List<MixPage>();
     }
 
     public class MixSettingsCfg
@@ -42,134 +45,143 @@ namespace ESDeckPC
         public string SideIcon { get; set; } = "";
     }
 
-    public class MixPageCfg
+    /// <summary>Media / Touchpad page in a Mix: just its background.</summary>
+    public class MixPlainPage
     {
-        public const string ModeDeck = "deck";
-        public const string ModeMonitor = "monitor";
-        public const string ModeMedia = "media";
-        public const string ModeTouchpad = "touchpad";
-        public const string ClockPage = "@clock";
+        // empty = the type's name on the sidebar
+        [JsonProperty("name", NullValueHandling = NullValueHandling.Ignore)]
+        public string Name { get; set; }
 
-        public static readonly string[] Modes = { ModeDeck, ModeMonitor, ModeMedia, ModeTouchpad };
+        [JsonProperty("bg_image")]
+        public string BgImage { get; set; } = "";
 
-        [JsonProperty("mode")]
-        public string Mode { get; set; } = ModeDeck;
-
-        [JsonProperty("config")]
-        public string Config { get; set; } = "";
-
-        [JsonProperty("page", NullValueHandling = NullValueHandling.Ignore)]
-        public string Page { get; set; }
-
-        [JsonProperty("side_icon", NullValueHandling = NullValueHandling.Ignore)]
-        public string SideIcon { get; set; }
-
-        /// <summary>Deck / Monitor entries pick a page; Media / Touchpad are one page.</summary>
-        [JsonIgnore]
-        public bool HasPages => Mode == ModeDeck || Mode == ModeMonitor;
+        [JsonProperty("side_icon")]
+        public string SideIcon { get; set; } = "";
     }
 
     /// <summary>
-    /// What a Mix entry refers to, read from the SD card (root = the card's
-    /// root folder, the one holding config\ and assets\). Everything here
-    /// tolerates missing / broken files: they just list nothing.
+    /// One page of a Mix: Type plus the matching page object (the others
+    /// stay null). Saved as that object's JSON with "type" first.
     /// </summary>
-    public static class MixRefs
+    [JsonConverter(typeof(MixPageConverter))]
+    public class MixPage
     {
-        public static string ConfigDir(string root, string mode) =>
-            string.IsNullOrEmpty(root) ? null : Path.Combine(root, "config", mode);
+        public const string TypeDeck = "deck";
+        public const string TypeMonitor = "monitor";
+        public const string TypeClock = "clock";
+        public const string TypeMedia = "media";
+        public const string TypeTouchpad = "touchpad";
 
-        public static string ConfigPath(string root, MixPageCfg p) =>
-            string.IsNullOrEmpty(root) || string.IsNullOrEmpty(p?.Config) ? null
-                : Path.Combine(root, "config", p.Mode ?? "", p.Config);
+        public string Type { get; set; }
 
-        /// <summary>*.json under config/&lt;mode&gt;, sorted.</summary>
-        public static List<string> ListConfigs(string root, string mode)
+        public DeckPage Deck { get; set; }              // TypeDeck
+        public MonitorPageCfg Monitor { get; set; }     // TypeMonitor
+        public MonitorClockCfg Clock { get; set; }      // TypeClock
+        public MixPlainPage Plain { get; set; }         // TypeMedia / TypeTouchpad
+
+        /// <summary>A type this version doesn't know, kept as read so saving doesn't drop it.</summary>
+        public JObject Unknown { get; set; }
+
+        public static MixPage NewDeck(string name) =>
+            new MixPage { Type = TypeDeck, Deck = new DeckPage { Name = name } };
+        public static MixPage NewMonitor(string name) =>
+            new MixPage { Type = TypeMonitor, Monitor = new MonitorPageCfg { Name = name } };
+        public static MixPage NewClock() =>
+            new MixPage { Type = TypeClock, Clock = new MonitorClockCfg() };
+        public static MixPage NewMedia() =>
+            new MixPage { Type = TypeMedia, Plain = new MixPlainPage() };
+        public static MixPage NewTouchpad() =>
+            new MixPage { Type = TypeTouchpad, Plain = new MixPlainPage() };
+
+        public static string TypeName(string type)
         {
-            var dir = ConfigDir(root, mode);
-            if (dir == null || !Directory.Exists(dir)) return new List<string>();
-            try
+            switch (type)
             {
-                return Directory.GetFiles(dir, "*.json")
-                                .Select(Path.GetFileName)
-                                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                                .ToList();
+                case TypeDeck: return "Deck";
+                case TypeMonitor: return "Monitor";
+                case TypeClock: return "Clock";
+                case TypeMedia: return "Media";
+                case TypeTouchpad: return "Touchpad";
+                default: return type ?? "?";
             }
-            catch { return new List<string>(); }
         }
 
-        public static T Load<T>(string path) where T : class
+        /// <summary>Sidebar side icon (under assets/side_icons), "" = text.</summary>
+        [JsonIgnore]
+        public string SideIcon
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
-            try { return JsonConvert.DeserializeObject<T>(File.ReadAllText(path)); }
-            catch { return null; }
+            get
+            {
+                if (Deck != null) return Deck.SideIcon ?? "";
+                if (Monitor != null) return Monitor.SideIcon ?? "";
+                if (Clock != null) return Clock.SideIcon ?? "";
+                if (Plain != null) return Plain.SideIcon ?? "";
+                return (string)Unknown?["side_icon"] ?? "";
+            }
+            set
+            {
+                if (Deck != null) Deck.SideIcon = value ?? "";
+                else if (Monitor != null) Monitor.SideIcon = value ?? "";
+                else if (Clock != null) Clock.SideIcon = value ?? "";
+                else if (Plain != null) Plain.SideIcon = value ?? "";
+            }
         }
 
-        /// <summary>Page choices for a Deck / Monitor config ("@clock" first for
-        /// Monitor); empty for Media / Touchpad or an unreadable file.</summary>
-        public static List<string> ListPages(string root, MixPageCfg p)
+        /// <summary>Sidebar text when there's no side icon (same rule as the device).</summary>
+        [JsonIgnore]
+        public string Label
         {
-            var list = new List<string>();
-            if (p == null) return list;
-            if (p.Mode == MixPageCfg.ModeDeck)
+            get
             {
-                var cfg = Load<DeckConfig>(ConfigPath(root, p));
-                if (cfg?.Pages != null) list.AddRange(cfg.Pages.Select(x => x.Name ?? ""));
+                string name = Deck?.Name ?? Monitor?.Name ?? Plain?.Name ?? (string)Unknown?["name"];
+                return string.IsNullOrEmpty(name) ? TypeName(Type) : name;
             }
-            else if (p.Mode == MixPageCfg.ModeMonitor)
-            {
-                var cfg = Load<MonitorConfig>(ConfigPath(root, p));
-                if (cfg != null)
-                {
-                    list.Add(MixPageCfg.ClockPage);
-                    if (cfg.Pages != null) list.AddRange(cfg.Pages.Select(x => x.Name ?? ""));
-                }
-            }
-            return list;
+        }
+    }
+
+    internal class MixPageConverter : JsonConverter
+    {
+        public override bool CanConvert(Type objectType) => objectType == typeof(MixPage);
+
+        public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
+        {
+            var page = (MixPage)value;
+            object content = (object)page.Deck ?? (object)page.Monitor ?? (object)page.Clock ?? page.Plain;
+            JObject body = content != null ? JObject.FromObject(content, serializer)
+                                           : (JObject)page.Unknown?.DeepClone() ?? new JObject();
+            body.Remove("type");
+            var o = new JObject();
+            if (!string.IsNullOrEmpty(page.Type)) o["type"] = page.Type;
+            foreach (var prop in body.Properties()) o.Add(prop.Name, prop.Value);
+            o.WriteTo(writer);
         }
 
-        /// <summary>
-        /// Same check the device makes: the file is there and (Deck / Monitor)
-        /// has the page. null if fine, else why not.
-        /// </summary>
-        public static string Problem(string root, MixPageCfg p)
+        public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
         {
-            if (string.IsNullOrEmpty(root)) return "SD card folder unknown";
-            if (string.IsNullOrEmpty(p.Config)) return "no config picked";
-            if (!File.Exists(ConfigPath(root, p))) return $"{p.Config} not found";
-            if (!p.HasPages) return null;
-            if (string.IsNullOrEmpty(p.Page)) return "no page picked";
-            if (!ListPages(root, p).Contains(p.Page)) return $"no page \"{p.Page}\" in {p.Config}";
-            return null;
-        }
-
-        /// <summary>Sidebar text when there's no icon: page name / Clock / mode.</summary>
-        public static string Label(MixPageCfg p)
-        {
-            if (p.Mode == MixPageCfg.ModeMedia) return "Media";
-            if (p.Mode == MixPageCfg.ModeTouchpad) return "Touchpad";
-            if (p.Page == MixPageCfg.ClockPage) return "Clock";
-            return string.IsNullOrEmpty(p.Page) ? "?" : p.Page;
-        }
-
-        /// <summary>The side icon the device shows: the entry's own, else the
-        /// referenced page's (Deck page / Monitor page / Monitor Clock).</summary>
-        public static string EffectiveSideIcon(string root, MixPageCfg p)
-        {
-            if (!string.IsNullOrEmpty(p.SideIcon)) return p.SideIcon;
-            if (p.Mode == MixPageCfg.ModeDeck)
+            if (reader.TokenType == JsonToken.Null) return null;
+            var o = JObject.Load(reader);
+            var page = new MixPage { Type = (string)o["type"] ?? "" };
+            switch (page.Type)
             {
-                var cfg = Load<DeckConfig>(ConfigPath(root, p));
-                return cfg?.Pages?.FirstOrDefault(x => x.Name == p.Page)?.SideIcon ?? "";
+                case MixPage.TypeDeck:
+                    page.Deck = o.ToObject<DeckPage>(serializer) ?? new DeckPage();
+                    if (page.Deck.Buttons == null) page.Deck.Buttons = new List<DeckButton>();
+                    break;
+                case MixPage.TypeMonitor:
+                    page.Monitor = o.ToObject<MonitorPageCfg>(serializer) ?? new MonitorPageCfg();
+                    break;
+                case MixPage.TypeClock:
+                    page.Clock = o.ToObject<MonitorClockCfg>(serializer) ?? new MonitorClockCfg();
+                    break;
+                case MixPage.TypeMedia:
+                case MixPage.TypeTouchpad:
+                    page.Plain = o.ToObject<MixPlainPage>(serializer) ?? new MixPlainPage();
+                    break;
+                default:
+                    page.Unknown = o;
+                    break;
             }
-            if (p.Mode == MixPageCfg.ModeMonitor)
-            {
-                var cfg = Load<MonitorConfig>(ConfigPath(root, p));
-                if (cfg == null) return "";
-                if (p.Page == MixPageCfg.ClockPage) return cfg.Clock?.SideIcon ?? "";
-                return cfg.Pages?.FirstOrDefault(x => x.Name == p.Page)?.SideIcon ?? "";
-            }
-            return "";
+            return page;
         }
     }
 }
