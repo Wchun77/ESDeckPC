@@ -801,21 +801,29 @@ namespace ESDeckPC
         private ToolStripMenuItem BuildModeMenu(DeviceSession s)
         {
             var menu = MenuEntry("Mode");
+            // Modes the device can't enter right now (no SD card: Deck /
+            // Monitor / Storage) are grayed out -- it reports them with its
+            // mode reply; older firmware doesn't, then everything is on.
             foreach (var m in ModeOrder)
             {
                 var mode = m;
-                var item = MenuEntry(m.ToString(), (o, e) => SwitchMode(s, mode));
+                bool ok = s.Receiver.ModeAvailable(m);
+                var item = MenuEntry(ok ? m.ToString() : $"{m} (needs SD card)",
+                                     (o, e) => SwitchMode(s, mode), ok);
                 item.Checked = s.Mode == m;
                 menu.DropDownItems.Add(item);
             }
             menu.DropDownItems.Add(new ToolStripSeparator());
-            menu.DropDownItems.Add(MenuEntry("Storage", (o, e) => StorageMode(s)));
+            bool storageOk = s.Receiver.StorageAvailable;
+            menu.DropDownItems.Add(MenuEntry(storageOk ? "Storage" : "Storage (needs SD card)",
+                                             (o, e) => StorageMode(s), storageOk));
             return menu;
         }
 
         private void SwitchMode(DeviceSession s, HidReceiver.EspMode mode)
         {
             if (!_sessions.Contains(s) || s.OtaRunning || s.Mode == mode) return;
+            if (!s.Receiver.ModeAvailable(mode)) return;   // grayed out in the menu anyway
             if (s.Receiver.SendMode(mode))
                 Log(s, $"Mode: switch to {mode} requested", LogMisc);
             else
@@ -988,7 +996,7 @@ namespace ESDeckPC
 
         private void StorageMode(DeviceSession s)
         {
-            if (!_sessions.Contains(s) || s.OtaRunning) return;
+            if (!_sessions.Contains(s) || s.OtaRunning || !s.Receiver.StorageAvailable) return;
             var confirm = MessageBox.Show(
                 $"Switch {s.Label} to Storage Mode?\n\n" +
                 "The SD card shows up as a drive. Deck, Monitor, Media, Touchpad and Canvas " +

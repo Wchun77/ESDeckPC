@@ -105,6 +105,28 @@ public class HidReceiver : IHidSink
     // Fires when ESP replies to a mode query with its current UI mode
     public event Action<EspMode> OnModeReport;
 
+    // What the ESP can do right now, from the same mode reply ([2..3]
+    // uint16 LE, see usb_hid_set_avail_query_cb in ESDeck's usb_hid.h):
+    // bit n = UI mode n, bit 8 = Storage Mode. 0 = not reported (older
+    // firmware): everything counts as available. Updated before OnModeReport.
+    private const int AvailStorage = 1 << 8;
+    private volatile int _availMask;
+
+    public bool ModeAvailable(EspMode mode)
+    {
+        int m = _availMask;
+        return m == 0 || (m & (1 << (int)mode)) != 0;
+    }
+
+    public bool StorageAvailable
+    {
+        get
+        {
+            int m = _availMask;
+            return m == 0 || (m & AvailStorage) != 0;
+        }
+    }
+
     // Fires for Touchpad mode reports (page=0xFD), raw buffer + length as
     // read. Invoked synchronously on the read thread (low latency); the
     // buffer is reused by the next Read(), so handlers must not keep it.
@@ -465,6 +487,7 @@ public class HidReceiver : IHidSink
                                      : btn == BTN_MODE_TOUCHPAD ? EspMode.Touchpad
                                      : btn == BTN_MODE_CANVAS   ? EspMode.Canvas
                                      : EspMode.Deck;
+                        _availMask = len >= 5 ? (buf[3] | (buf[4] << 8)) : 0;
                         OnModeReport?.Invoke(mode);
                     }
                     else
