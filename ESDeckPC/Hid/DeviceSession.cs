@@ -32,6 +32,10 @@ namespace ESDeckPC
         /// it answers -- older firmware never does.</summary>
         public string Name;
 
+        /// <summary>Name queries sent so far (connect + retries, see
+        /// FormM.timerHid_Tick); older firmware never answers, so it stops.</summary>
+        public int NameQueries;
+
         /// <summary>Last mode the device reported; null = not known yet.</summary>
         public HidReceiver.EspMode? Mode;
 

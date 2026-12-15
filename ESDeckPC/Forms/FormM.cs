@@ -250,6 +250,14 @@ namespace ESDeckPC
                  * Monitor mode, which already gets its own once-a-second
                  * stream from MonitorSender's worker loop while subscribed. */
                 _monitor.SendTimeNow(s.Receiver);
+
+                // Name reply lost (the device was busy right after connect):
+                // ask again, a few times -- older firmware never answers.
+                if (s.Name == null && !s.OtaRunning && s.NameQueries < NameQueryMax)
+                {
+                    s.NameQueries++;
+                    s.Receiver.SendNameQuery();
+                }
             }
 
             foreach (var d in devices)
@@ -259,6 +267,8 @@ namespace ESDeckPC
                 AddSession(d);   // open failed: tried again next tick
             }
         }
+
+        private const int NameQueryMax = 3;   // connect + 2 retries on the poll tick
 
         private void AddSession(HidDevice device)
         {
@@ -306,6 +316,7 @@ namespace ESDeckPC
              * Name query: older firmware doesn't answer (Label falls back). */
             r.SendModeQuery();
             r.SendNameQuery();
+            s.NameQueries = 1;
             Log(s, "HID: sent mode / name query", LogMisc);
         }
 
