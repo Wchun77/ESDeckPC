@@ -122,6 +122,7 @@ namespace ESDeckPC
             foldIn(tsMenuMonitor, tsMenuMonitorEdit, "Monitor Editor...");
             foldIn(tsMenuMeida, tsMenuMediaEdit, "Media Editor...");
             foldIn(tsMenuTouchpad, tsMenuTouchpadEdit, "Touchpad Editor...");
+            tsMenuModes.DropDownItems.Add("Mix Editor...", null, (s, e) => SingleWindow.Show(() => new FormMixEditor()));
             tsMenuModes.DropDownItems.Add("Canvas Editor...", null, (s, e) => SingleWindow.Show(() => new FormCanvasEditor(_canvas?.Bridge)));
             tsMenuModes.DropDownItems.Add(new ToolStripSeparator());
             tsMenuModes.DropDownItems.Add("Canvas Window...", null, (s, e) => ShowCanvasWindow());
@@ -625,6 +626,12 @@ namespace ESDeckPC
                         Log(s, "Deck: ESP in deck mode", LogDeck);
                         break;
 
+                    case HidReceiver.EspMode.Mix:
+                        // Its Monitor / Media subscriptions come from the ESP
+                        // itself (it repeats them after this query).
+                        Log(s, "Mix: ESP in mix mode", LogMisc);
+                        break;
+
                     default:
                         // a mode this build doesn't know yet (newer firmware)
                         Log(s, $"Mode: ESP reported unknown mode {(int)mode}", LogMisc);
@@ -795,7 +802,7 @@ namespace ESDeckPC
         private static readonly HidReceiver.EspMode[] ModeOrder =
         {
             HidReceiver.EspMode.Deck, HidReceiver.EspMode.Monitor, HidReceiver.EspMode.Media,
-            HidReceiver.EspMode.Touchpad, HidReceiver.EspMode.Canvas,
+            HidReceiver.EspMode.Touchpad, HidReceiver.EspMode.Canvas, HidReceiver.EspMode.Mix,
         };
 
         private ToolStripMenuItem BuildModeMenu(DeviceSession s)

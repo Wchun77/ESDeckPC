@@ -165,6 +165,12 @@
     <Compile Include="Forms\FormM.Designer.cs">
       <DependentUpon>FormM.cs</DependentUpon>
     </Compile>
+    <Compile Include="Forms\FormMixEditor.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Forms\FormMixEditor.Designer.cs">
+      <DependentUpon>FormMixEditor.cs</DependentUpon>
+    </Compile>
     <Compile Include="Forms\FormMonitorEditor.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -213,6 +219,7 @@
     <Compile Include="Hid\OtaUploader.cs" />
     <Compile Include="Renderers\MonitorClockRenderer.cs" />
     <Compile Include="Config\MonitorConfig.cs" />
+    <Compile Include="Config\MixConfig.cs" />
     <Compile Include="Renderers\MonitorPageRenderer.cs" />
     <Compile Include="Config\MediaConfig.cs" />
     <Compile Include="Renderers\EspSidebarRenderer.cs" />
@@ -253,6 +260,12 @@
     </Compile>
     <Compile Include="Controls\EspSidebarView.cs">
       <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="Controls\UC_MixPageSettings.cs">
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="Controls\UC_MixPageSettings.Designer.cs">
+      <DependentUpon>UC_MixPageSettings.cs</DependentUpon>
     </Compile>
     <Compile Include="Controls\UC_SideIconField.cs">
       <SubType>UserControl</SubType>

@@ -7,8 +7,8 @@ using System.Threading.Tasks;
 
 public class HidReceiver : IHidSink
 {
-    // Mirrors ui_mode_t in ESDeck's ui_settings.h (0=deck, 1=monitor, 2=media, 3=touchpad, 4=canvas)
-    public enum EspMode { Deck = 0, Monitor = 1, Media = 2, Touchpad = 3, Canvas = 4 }
+    // Mirrors ui_mode_t in ESDeck's ui_settings.h (0=deck, 1=monitor, 2=media, 3=touchpad, 4=canvas, 5=mix)
+    public enum EspMode { Deck = 0, Monitor = 1, Media = 2, Touchpad = 3, Canvas = 4, Mix = 5 }
 
     // The current mode's config files on the ESP's SD card (page=0xF8, one
     // report per file), see HID_SYS_CMD_CFG_* in ESDeck's usb_hid.h.
@@ -478,14 +478,16 @@ public class HidReceiver : IHidSink
                     const byte BTN_MODE_MEDIA = 0x05;
                     const byte BTN_MODE_TOUCHPAD = 0x06;
                     const byte BTN_MODE_CANVAS = 0x07;
+                    const byte BTN_MODE_MIX = 0x08;
 
                     if (btn == BTN_MODE_DECK || btn == BTN_MODE_MONITOR || btn == BTN_MODE_MEDIA ||
-                        btn == BTN_MODE_TOUCHPAD || btn == BTN_MODE_CANVAS)
+                        btn == BTN_MODE_TOUCHPAD || btn == BTN_MODE_CANVAS || btn == BTN_MODE_MIX)
                     {
                         EspMode mode = btn == BTN_MODE_MONITOR  ? EspMode.Monitor
                                      : btn == BTN_MODE_MEDIA    ? EspMode.Media
                                      : btn == BTN_MODE_TOUCHPAD ? EspMode.Touchpad
                                      : btn == BTN_MODE_CANVAS   ? EspMode.Canvas
+                                     : btn == BTN_MODE_MIX      ? EspMode.Mix
                                      : EspMode.Deck;
                         _availMask = len >= 5 ? (buf[3] | (buf[4] << 8)) : 0;
                         OnModeReport?.Invoke(mode);
