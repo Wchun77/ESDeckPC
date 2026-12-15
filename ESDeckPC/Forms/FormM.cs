@@ -854,8 +854,29 @@ namespace ESDeckPC
 
         private static void ShowConfigInfo(ToolStripMenuItem menu, string text)
         {
-            menu.DropDownItems.Clear();
-            menu.DropDownItems.Add(ConfigInfoItem(text));
+            ReplaceDropDownItems(menu, new List<ToolStripItem> { ConfigInfoItem(text) });
+        }
+
+        /// <summary>
+        /// Swaps a submenu's items without ever leaving it empty: new ones in
+        /// first, then the old ones out. A submenu that's open and briefly has
+        /// no items gets hidden and re-shown by WinForms without being placed
+        /// again -- it then pops up at the top-left of the screen (seen with
+        /// one config: "Loading..." -> one name, same height, no relayout).
+        /// </summary>
+        private static void ReplaceDropDownItems(ToolStripMenuItem menu, IList<ToolStripItem> items)
+        {
+            var old = new List<ToolStripItem>();
+            foreach (ToolStripItem it in menu.DropDownItems) old.Add(it);
+
+            menu.DropDown.SuspendLayout();
+            foreach (var it in items) menu.DropDownItems.Add(it);
+            foreach (var it in old)
+            {
+                menu.DropDownItems.Remove(it);
+                it.Dispose();
+            }
+            menu.DropDown.ResumeLayout(true);
         }
 
         private static ToolStripMenuItem ConfigItem(string name, bool active, Action click)
@@ -875,13 +896,14 @@ namespace ESDeckPC
                 if (names.Count == 0) { ShowConfigInfo(menu, "(no configs)"); return; }
 
                 string active = CanvasPaths.ActiveConfigName;
-                menu.DropDownItems.Clear();
+                var items = new List<ToolStripItem>();
                 foreach (var n in names)
                 {
                     string name = n;
                     bool isActive = string.Equals(name, active, StringComparison.OrdinalIgnoreCase);
-                    menu.DropDownItems.Add(ConfigItem(name, isActive, () => SelectCanvasConfig(name, isActive)));
+                    items.Add(ConfigItem(name, isActive, () => SelectCanvasConfig(name, isActive)));
                 }
+                ReplaceDropDownItems(menu, items);
                 return;
             }
 
@@ -913,14 +935,15 @@ namespace ESDeckPC
                 if (menu.IsDisposed) return;   // menu closed and rebuilt meanwhile
 
                 if (list.Names.Count == 0) { ShowConfigInfo(menu, "(no configs)"); return; }
-                menu.DropDownItems.Clear();
+                var items = new List<ToolStripItem>();
                 for (int i = 0; i < list.Names.Count; i++)
                 {
                     string name = list.Names[i];
                     bool isActive = i == list.Active;
                     var mode = list.Mode;
-                    menu.DropDownItems.Add(ConfigItem(name, isActive, () => SelectEspConfig(s, mode, name, isActive)));
+                    items.Add(ConfigItem(name, isActive, () => SelectEspConfig(s, mode, name, isActive)));
                 }
+                ReplaceDropDownItems(menu, items);
             }));
         }
 
