@@ -41,6 +41,11 @@ namespace ESDeckPC
         private readonly HidSwitch _canvasTarget = new HidSwitch();
         private DeviceSession _canvasOwner;
 
+        // Names seen this run, by USB serial: a board in Storage Mode has no
+        // HID to ask, but its card should still be listed under its name.
+        private readonly Dictionary<string, string> _nameBySerial =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
         private MonitorSender _monitor;
         private NowPlayingWatcher _nowPlaying;
         private NowPlayingSender _nowPlayingSender;
@@ -339,7 +344,10 @@ namespace ESDeckPC
                 _cfgTimeout.Stop();
             }
             _sessions.Remove(s);
-            Log(s, "HID disconnected", LogError);
+            if (s.StorageRequested)
+                Log(s, "Storage: entered Storage Mode", LogStorage);
+            else
+                Log(s, "HID disconnected", LogError);
             UpdateHidStatus();
         }
 
@@ -633,6 +641,8 @@ namespace ESDeckPC
                 string old = s.Label;
                 bool first = s.Name == null;
                 s.Name = string.IsNullOrEmpty(name) ? null : name;
+                if (s.Name != null && s.Serial.Length == 12)
+                    _nameBySerial[s.Serial] = s.Name;
                 if (!accepted)
                     Log(s, "Name: rejected by the device", LogError);
                 else if (first)
@@ -699,7 +709,8 @@ namespace ESDeckPC
         private List<ToolStripItem> BuildDeviceItems()
         {
             var items = new List<ToolStripItem>();
-            bool inStorage = EsDeckDrive.FindRoot() != null;
+            var cards = EsDeckDrive.FindCards();
+            bool inStorage = cards.Count > 0;
 
             if (_sessions.Count == 0)
             {
@@ -734,8 +745,20 @@ namespace ESDeckPC
                 }));
             }
 
+            // Storage Mode: one Finish & Restart per card (named after its
+            // board when known), plus Finish All with two or more.
             if (inStorage)
-                items.Add(MenuEntry("Finish && Restart", StorageFinish_Click));
+            {
+                items.Add(new ToolStripSeparator());
+                foreach (var c in cards)
+                {
+                    var card = c;
+                    items.Add(MenuEntry($"Finish && Restart: {CardLabel(card).Replace("&", "&&")}",
+                                        (o, e) => FinishStorage(new List<EsDeckDrive.Card> { card })));
+                }
+                if (cards.Count > 1)
+                    items.Add(MenuEntry("Finish All && Restart", (o, e) => FinishStorage(cards)));
+            }
             return items;
         }
 
@@ -975,35 +998,54 @@ namespace ESDeckPC
             if (confirm != DialogResult.Yes || !_sessions.Contains(s)) return;
 
             if (s.Receiver.SendStorageMode())
+            {
+                s.StorageRequested = true;
                 Log(s, "Storage: switch requested", LogStorage);
+            }
             else
                 Log(s, "Storage: failed to send the switch request", LogError);
         }
 
-        private void StorageFinish_Click(object sender, EventArgs e)
+        /// <summary>"ESDeck-sub (F:)" -- the board's name if seen this run,
+        /// else its serial's last digits, else just the drive.</summary>
+        private string CardLabel(EsDeckDrive.Card card)
         {
-            string root = EsDeckDrive.FindRoot();
-            if (root == null)
-            {
-                MessageBox.Show("ESDeck drive not found -- the device is not in Storage Mode.",
-                    "Finish & Restart", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            AppendLog($"Storage: ejecting {root.Substring(0, 2)}", LogStorage);
+            string letter = card.Root.Substring(0, 2);
+            if (card.Serial.Length > 0 && _nameBySerial.TryGetValue(card.Serial, out string name))
+                return $"{name} ({letter})";
+            if (card.Serial.Length == 12)
+                return $"S/N ...{card.Serial.Substring(8)} ({letter})";
+            return letter;
+        }
+
+        /// <summary>Ejects the cards one after another (background); each
+        /// board restarts into HID once its card is ejected.</summary>
+        private void FinishStorage(List<EsDeckDrive.Card> cards)
+        {
+            var labels = new List<string>();
+            foreach (var c in cards) labels.Add(CardLabel(c));
+
             System.Threading.Tasks.Task.Run(() =>
             {
-                string err = EsDeckDrive.Eject(root);
-                BeginInvoke((Action)(() =>
+                var failed = new List<string>();
+                for (int i = 0; i < cards.Count; i++)
                 {
-                    if (err == null)
+                    string label = labels[i];
+                    BeginInvoke((Action)(() => AppendLog($"Storage: ejecting {label}", LogStorage)));
+                    string err = EsDeckDrive.Eject(cards[i].Root);
+                    BeginInvoke((Action)(() =>
                     {
-                        AppendLog("Storage: ejected, device is restarting", LogStorage);
-                        return;
-                    }
-                    AppendLog($"Storage: eject failed: {err}", LogError);
-                    MessageBox.Show($"Eject failed:\n{err}", "Finish & Restart",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }));
+                        if (err == null)
+                            AppendLog($"Storage: {label} ejected, device is restarting", LogStorage);
+                        else
+                            AppendLog($"Storage: eject of {label} failed: {err}", LogError);
+                    }));
+                    if (err != null) failed.Add($"{label}: {err}");
+                }
+                if (failed.Count == 0) return;
+                BeginInvoke((Action)(() =>
+                    MessageBox.Show("Eject failed:\n\n" + string.Join("\n", failed), "Finish & Restart",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning)));
             });
         }
 

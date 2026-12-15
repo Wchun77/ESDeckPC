@@ -41,6 +41,10 @@ namespace ESDeckPC
 
         public bool OtaRunning;
 
+        /// <summary>Storage Mode was requested from the PC: the HID device
+        /// disappearing next is that, not an unplug (only changes the log).</summary>
+        public bool StorageRequested;
+
         /// <summary>Last config list request sent to this device.</summary>
         public byte CfgSeq;
 

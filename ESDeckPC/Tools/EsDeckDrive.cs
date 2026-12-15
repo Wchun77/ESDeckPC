@@ -1,6 +1,8 @@
 using Microsoft.Win32.SafeHandles;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -34,6 +36,85 @@ namespace ESDeckPC
                 }
             }
             return null;
+        }
+
+        /// <summary>One ESDeck SD card in Storage Mode.</summary>
+        public sealed class Card
+        {
+            public string Root;     // "E:\"
+            public string Serial;   // the ESDeck's USB serial (MAC, without the MSC "M" suffix); "" if unknown
+        }
+
+        /// <summary>
+        /// Every ESDeck card in Storage Mode (same test as FindRoot), each with
+        /// the serial of the board it belongs to -- several ESDecks can be in
+        /// Storage Mode at once. The serial comes from WMI (drive letter ->
+        /// partition -> disk -> PNP device ID); slower than FindRoot, so for
+        /// menus, not for every file dialog.
+        /// </summary>
+        public static List<Card> FindCards()
+        {
+            var cards = new List<Card>();
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (d.DriveType != DriveType.Removable || !d.IsReady) continue;
+                    string root = d.RootDirectory.FullName;
+                    if (Directory.Exists(Path.Combine(root, "config")) &&
+                        Directory.Exists(Path.Combine(root, "assets")))
+                        cards.Add(new Card { Root = root, Serial = SerialOf(root) });
+                }
+                catch
+                {
+                    // drive vanished / not accessible -- skip
+                }
+            }
+            return cards;
+        }
+
+        /// <summary>
+        /// USB serial of the device behind a drive letter, "" if not found.
+        /// ESDeck firmware 6.1+ reports its MAC + "M" in Storage Mode (so
+        /// Windows doesn't mix it up with the HID device); the "M" is dropped
+        /// so it matches the HID serial. Older firmware: esp_tinyusb's fixed
+        /// default -- the same on every board, useless for telling them apart.
+        /// </summary>
+        private static string SerialOf(string root)
+        {
+            string letter = root.Substring(0, 2);   // "E:"
+            try
+            {
+                using (var parts = new ManagementObjectSearcher(
+                    $"ASSOCIATORS OF {{Win32_LogicalDisk.DeviceID='{letter}'}} WHERE AssocClass = Win32_LogicalDiskToPartition"))
+                {
+                    foreach (ManagementObject part in parts.Get())
+                    {
+                        using (var disks = new ManagementObjectSearcher(
+                            $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{part["DeviceID"]}'}} WHERE AssocClass = Win32_DiskDriveToDiskPartition"))
+                        {
+                            foreach (ManagementObject disk in disks.Get())
+                            {
+                                // e.g. USBSTOR\DISK&VEN_ESPRESSI&PROD_...\E8F60A8E8FC4M&0
+                                string pnp = disk["PNPDeviceID"] as string ?? "";
+                                int slash = pnp.LastIndexOf('\\');
+                                if (slash < 0) continue;
+                                string serial = pnp.Substring(slash + 1);
+                                int amp = serial.IndexOf('&');
+                                if (amp >= 0) serial = serial.Substring(0, amp);
+                                if (serial.Length == 13 && serial.EndsWith("M", StringComparison.OrdinalIgnoreCase))
+                                    serial = serial.Substring(0, 12);
+                                return serial.ToUpperInvariant();
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // WMI unavailable / drive gone meanwhile
+            }
+            return "";
         }
 
         /// <summary>
