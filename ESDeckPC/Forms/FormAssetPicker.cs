@@ -4,6 +4,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace ESDeckPC
@@ -14,6 +16,12 @@ namespace ESDeckPC
     /// "Other file..." still opens a normal file dialog for a file elsewhere.
     /// Use Pick(); it falls back to the file dialog when the folder isn't
     /// known (no config opened from the SD card yet).
+    ///
+    /// The window opens right away: the file list is read every time (new /
+    /// removed files show up), thumbnails not made yet start as a blank tile
+    /// and are filled in from a background thread. Made thumbnails are kept
+    /// for as long as the app runs (ThumbCache), so opening again doesn't read
+    /// the SD card again -- a file whose size or time changed is made again.
     /// </summary>
     public partial class FormAssetPicker : Form
     {
@@ -23,6 +31,8 @@ namespace ESDeckPC
         private string _result;
 
         private readonly Size _thumb;
+        private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private List<string> _todo;   // paths whose thumbnail is made in the background, started once shown
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -58,6 +68,8 @@ namespace ESDeckPC
         {
             base.OnShown(e);
             lvAssets.Focus();   // selection drawn as active, not the gray "no focus" look
+            if (_todo != null && _todo.Count > 0) StartThumbnails(_todo);   // needs the window handle (BeginInvoke)
+            _todo = null;
         }
 
         /// <summary>
@@ -105,11 +117,17 @@ namespace ESDeckPC
 
             var images = new ImageList { ImageSize = thumb, ColorDepth = ColorDepth.Depth32Bit };
             lvAssets.LargeImageList = images;
+            _todo = new List<string>();   // paths without a usable cached thumbnail
+            var blank = BlankTile(thumb);
             foreach (var path in patterns.SelectMany(p => Directory.GetFiles(dir, p)).Distinct(StringComparer.OrdinalIgnoreCase)
                                          .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase))
             {
                 string name = Path.GetFileName(path);
-                images.Images.Add(name, Thumbnail(path, thumb));
+                var cached = ThumbCache.Get(path, thumb);
+                // The ImageList may hold on to these until its handle exists:
+                // cached and blank bitmaps are never disposed.
+                images.Images.Add(name, cached ?? blank);
+                if (cached == null) _todo.Add(path);
                 _names.Add(name);
             }
             Fill("");
@@ -122,6 +140,123 @@ namespace ESDeckPC
             btnOk.Click += (s, e) => Accept();
             btnOther.Click += BtnOther_Click;
             btnOk.Enabled = lvAssets.SelectedItems.Count > 0;
+        }
+
+        // ------------------------------------------------------------------
+        // Background thumbnails
+        // ------------------------------------------------------------------
+
+        /// <summary>Make the missing thumbnails off the UI thread, each put in as it's done.</summary>
+        private void StartThumbnails(List<string> paths)
+        {
+            var token = _cts.Token;
+            var size = _thumb;
+            Task.Run(() =>
+            {
+                foreach (var path in paths)
+                {
+                    if (token.IsCancellationRequested) return;
+                    var bmp = ThumbCache.Make(path, size);   // cached; the cache owns it
+                    try
+                    {
+                        BeginInvoke((Action)(() => SetThumb(Path.GetFileName(path), bmp)));
+                    }
+                    catch (InvalidOperationException) { return; }   // window already closed (ObjectDisposedException too)
+                }
+            }, token);
+        }
+
+        private void SetThumb(string name, Bitmap bmp)
+        {
+            if (IsDisposed || _cts.IsCancellationRequested) return;
+            var images = lvAssets.LargeImageList;
+            int idx = images?.Images.IndexOfKey(name) ?? -1;
+            if (idx < 0) return;
+            images.Images[idx] = bmp;    // copied into the ImageList, key kept
+            var it = lvAssets.Items[name];
+            if (it != null) lvAssets.RedrawItems(it.Index, it.Index, true);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _cts.Cancel();   // the thread stops after the thumbnail it's on (still cached)
+            base.OnFormClosed(e);
+        }
+
+        private static readonly Dictionary<Size, Bitmap> _blanks = new Dictionary<Size, Bitmap>();
+
+        /// <summary>Placeholder tile, one per thumbnail size, kept (never disposed).</summary>
+        private static Bitmap BlankTile(Size size)
+        {
+            if (_blanks.TryGetValue(size, out var bmp)) return bmp;
+            bmp = new Bitmap(size.Width, size.Height);
+            using (var g = Graphics.FromImage(bmp)) g.Clear(Color.FromArgb(0x2a, 0x2a, 0x2a));
+            _blanks[size] = bmp;
+            return bmp;
+        }
+
+        /// <summary>
+        /// Thumbnails made so far, for as long as the app runs: by path and
+        /// thumbnail size, valid while the file's size and write time are the
+        /// same. Thread-safe (the picker's background thread fills it).
+        /// </summary>
+        private static class ThumbCache
+        {
+            private sealed class Entry
+            {
+                public long Length;
+                public DateTime WriteTime;
+                public Bitmap Bmp;
+            }
+
+            private static readonly Dictionary<string, Entry> _map =
+                new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+            private static readonly object _lock = new object();
+
+            private static string Key(string path, Size size) => $"{size.Width}x{size.Height}|{path}";
+
+            private static bool Stat(string path, out long length, out DateTime writeTime)
+            {
+                try
+                {
+                    var fi = new FileInfo(path);
+                    length = fi.Length;
+                    writeTime = fi.LastWriteTimeUtc;
+                    return true;
+                }
+                catch
+                {
+                    length = 0;
+                    writeTime = DateTime.MinValue;
+                    return false;
+                }
+            }
+
+            /// <summary>The cached thumbnail if the file hasn't changed, else null.</summary>
+            public static Bitmap Get(string path, Size size)
+            {
+                if (!Stat(path, out long len, out DateTime t)) return null;
+                lock (_lock)
+                {
+                    return _map.TryGetValue(Key(path, size), out var e) && e.Length == len && e.WriteTime == t
+                        ? e.Bmp : null;
+                }
+            }
+
+            /// <summary>Make (or reuse) the thumbnail and keep it. The cache owns the bitmap: don't dispose it.</summary>
+            public static Bitmap Make(string path, Size size)
+            {
+                var hit = Get(path, size);
+                if (hit != null) return hit;
+
+                Stat(path, out long len, out DateTime t);   // before reading: a file still being copied changes after
+                var bmp = Thumbnail(path, size);
+                // A thumbnail this replaces (the file changed) isn't disposed: a
+                // picker's ImageList may still refer to it. Rare and small.
+                lock (_lock)
+                    _map[Key(path, size)] = new Entry { Length = len, WriteTime = t, Bmp = bmp };
+                return bmp;
+            }
         }
 
         private void Fill(string filter)
@@ -183,7 +318,7 @@ namespace ESDeckPC
                 try
                 {
                     using (var ms = new MemoryStream(File.ReadAllBytes(path)))
-                    using (var img = Image.FromStream(ms))
+                    using (var img = Image.FromStream(ms, false, false))
                     {
                         float k = Math.Min(1f, Math.Min((float)size.Width / img.Width, (float)size.Height / img.Height));
                         int w = Math.Max(1, (int)(img.Width * k)), h = Math.Max(1, (int)(img.Height * k));
