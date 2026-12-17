@@ -239,7 +239,36 @@ namespace ESDeckPC
                 Item("Clock", MixPage.TypeClock, !HasClock),   // one Clock look per Mix (ui_mix.h)
                 Item("Media", MixPage.TypeMedia),
                 Item("Touchpad", MixPage.TypeTouchpad),
+                new ToolStripSeparator(),
+                ImportItem(room),
             };
+        }
+
+        private ToolStripMenuItem ImportItem(bool room)
+        {
+            var mi = new ToolStripMenuItem("Import from Configs...") { Enabled = room, ForeColor = ColMenuFore };
+            mi.Click += (s, e) => ImportPages();
+            return mi;
+        }
+
+        /// <summary>Copy pages of the other modes' configs on the SD card into this Mix.</summary>
+        private void ImportPages()
+        {
+            if (_root == null)
+            {
+                MessageBox.Show(this, "SD card folder unknown -- open a Mix from config\\mix on the card, " +
+                                "or put the ESDeck in Storage Mode.", "Import Pages",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using (var dlg = new FormMixImport(_root, MixConfig.MaxPages - _cfg.Pages.Count, HasClock))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result.Count == 0) return;
+                ReadUiIntoConfig();
+                _cfg.Pages.AddRange(dlg.Result);
+                ShowEntry(dlg.Result[0]);
+                SetStatus($"Imported {dlg.Result.Count} page(s)");
+            }
         }
 
         private void ShowAddMenu(Point screenPoint)

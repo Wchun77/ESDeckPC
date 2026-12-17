@@ -191,6 +191,12 @@
     <Compile Include="Forms\FormTouchpadEditor.Designer.cs">
       <DependentUpon>FormTouchpadEditor.cs</DependentUpon>
     </Compile>
+    <Compile Include="Forms\FormMixImport.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Forms\FormMixImport.Designer.cs">
+      <DependentUpon>FormMixImport.cs</DependentUpon>
+    </Compile>
     <Compile Include="Forms\FormPageNamePrompt.cs">
       <SubType>Form</SubType>
     </Compile>
