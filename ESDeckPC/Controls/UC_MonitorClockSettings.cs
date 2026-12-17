@@ -136,7 +136,7 @@ namespace ESDeckPC
                 var path = Path.Combine(backgroundsDir, c.BgImage);
                 if (File.Exists(path))
                 {
-                    try { _bgBitmap = new Bitmap(path); }
+                    try { _bgBitmap = ImageFiles.Load(path); }
                     catch { _bgBitmap = null; }
                 }
             }
@@ -261,7 +261,7 @@ namespace ESDeckPC
             try
             {
                 _bgBitmap?.Dispose();
-                _bgBitmap = new Bitmap(picked);
+                _bgBitmap = ImageFiles.Load(picked);
                 txtClockBgImage.Text = Path.GetFileName(picked);
                 RaisePreviewInvalidated();
             }

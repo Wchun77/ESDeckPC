@@ -100,7 +100,7 @@ namespace ESDeckPC
                     var path = Path.Combine(backgroundsDir, page.BgImage);
                     if (File.Exists(path))
                     {
-                        try { _bgBitmap = new Bitmap(path); }
+                        try { _bgBitmap = ImageFiles.Load(path); }
                         catch { _bgBitmap = null; }
                     }
                 }
@@ -152,7 +152,7 @@ namespace ESDeckPC
             try
             {
                 _bgBitmap?.Dispose();
-                _bgBitmap = new Bitmap(picked);
+                _bgBitmap = ImageFiles.Load(picked);
                 txtPageBgImage.Text = Path.GetFileName(picked);
                 RaisePreviewInvalidated();
             }

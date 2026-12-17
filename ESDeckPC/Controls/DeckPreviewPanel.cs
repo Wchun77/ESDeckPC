@@ -137,7 +137,7 @@ namespace ESDeckPC
                 var path = Path.Combine(backgroundsDir, page.BgImage);
                 if (File.Exists(path))
                 {
-                    try { _bgBitmap = new Bitmap(path); }
+                    try { _bgBitmap = ImageFiles.Load(path); }
                     catch { _bgBitmap = null; }
                 }
             }
@@ -571,7 +571,7 @@ namespace ESDeckPC
                 {
                     try
                     {
-                        var bmp = new Bitmap(path);
+                        var bmp = ImageFiles.Load(path);
                         _iconCache[fileName] = bmp;
                         return bmp;
                     }

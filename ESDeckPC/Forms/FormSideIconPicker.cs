@@ -52,7 +52,7 @@ namespace ESDeckPC
                 var path = Path.Combine(initialDir, currentFileName);
                 if (File.Exists(path))
                 {
-                    try { _iconBitmap = new Bitmap(path); }
+                    try { _iconBitmap = ImageFiles.Load(path); }
                     catch { _iconBitmap = null; }
                 }
             }
@@ -76,7 +76,7 @@ namespace ESDeckPC
 
             try
             {
-                var loaded = new Bitmap(picked);
+                var loaded = ImageFiles.Load(picked);
                 _iconBitmap?.Dispose();
                 _iconBitmap = loaded;
                 txtFile.Text = Path.GetFileName(picked);
