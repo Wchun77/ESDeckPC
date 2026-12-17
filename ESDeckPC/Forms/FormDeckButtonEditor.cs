@@ -325,6 +325,7 @@ namespace ESDeckPC
             if (action == "launch" || action == "media")
             {
                 _button.Target = _dynTxtTarget?.Text.Trim();
+                if (action == "launch") _button.Target = ActionExecutor.StripQuotes(_button.Target);
                 _button.Keys = null;
             }
             else if (action == "hotkey")

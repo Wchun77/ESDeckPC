@@ -175,8 +175,23 @@ namespace ESDeckPC
         // Action handlers
         // ------------------------------------------------------------------
 
+        /// <summary>
+        /// "C:\a b\x.exe" -> C:\a b\x.exe: a path pasted with Windows' "Copy as
+        /// path" comes in quotes. Only one pair around the whole string; a
+        /// string with other quotes inside is left alone.
+        /// </summary>
+        public static string StripQuotes(string s)
+        {
+            if (s == null) return null;
+            s = s.Trim();
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"' && s.IndexOf('"', 1) == s.Length - 1)
+                s = s.Substring(1, s.Length - 2).Trim();
+            return s;
+        }
+
         private static string ExecLaunch(string target)
         {
+            target = StripQuotes(target);   // older configs may still have them
             if (string.IsNullOrEmpty(target))
                 return "launch failed: target is empty";
             try
