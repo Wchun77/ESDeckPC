@@ -61,6 +61,9 @@ namespace ESDeckPC
         private DeviceSession _cfgPendingSession;     // device whose config list is awaited; null = none
         private ToolStripMenuItem _cfgPendingMenu;    // Config menu waiting for that list; null = none
         private readonly System.Windows.Forms.Timer _cfgTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
+        private DeviceSession _themePendingSession;   // device whose theme list is awaited; null = none
+        private ToolStripMenuItem _themePendingMenu;  // Theme menu waiting for that list; null = none
+        private readonly System.Windows.Forms.Timer _themeTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
         private Icon _trayIconOn;    // normal app icon
         private Icon _trayIconOff;   // grayed copy, shown while ESDeck isn't connected
         private CanvasLink _canvas;
@@ -165,6 +168,7 @@ namespace ESDeckPC
             _canvas = new CanvasLink(_canvasTarget, this);
             _canvas.OnLog += msg => AppendLog(msg, LogCanvas);
             _cfgTimeout.Tick += ConfigTimeout_Tick;
+            _themeTimeout.Tick += ThemeTimeout_Tick;
 
             _monitor = new MonitorSender(_monitorSubs);
             _monitor.OnLog += msg => AppendLog(msg, LogMonitor);
@@ -300,6 +304,7 @@ namespace ESDeckPC
             r.OnMediaSeek += ms => OnMediaSeek(s, ms);
             r.OnModeReport += mode => OnModeReport(s, mode);
             r.OnConfigList += list => OnConfigList(s, list);
+            r.OnThemeList += list => OnThemeList(s, list);
             r.OnDeviceName += (ok, name, serial) => OnDeviceName(s, ok, name);
             // Touchpad mode: handled on the HID read thread, no UI hop.
             r.OnTouchpadReport += _touchpad.Process;
@@ -343,6 +348,12 @@ namespace ESDeckPC
                 _cfgPendingSession = null;
                 _cfgPendingMenu = null;
                 _cfgTimeout.Stop();
+            }
+            if (_themePendingSession == s)
+            {
+                _themePendingSession = null;
+                _themePendingMenu = null;
+                _themeTimeout.Stop();
             }
             _sessions.Remove(s);
             if (s.StorageRequested)
@@ -784,6 +795,10 @@ namespace ESDeckPC
             var cfg = BuildConfigMenu(s);
             cfg.Enabled = idle && s.Mode != null;
             items.Add(cfg);
+            var theme = BuildThemeMenu(s);
+            // Canvas has no theme: its icons come from here
+            theme.Enabled = idle && s.Mode != null && s.Mode != HidReceiver.EspMode.Canvas;
+            items.Add(theme);
 
             items.Add(new ToolStripSeparator());
             items.Add(MenuEntry("Rename...", (o, e) => Rename(s), idle));
@@ -969,6 +984,93 @@ namespace ESDeckPC
                 Log(s, $"Config: switch {mode} to {name} requested", LogMisc);
             else
                 Log(s, $"Config: failed to send {name}", LogError);
+        }
+
+        // ------------------------------------------------------------------
+        // Device > Theme: the current mode's side icon theme, picked the same
+        // as Select Theme on the device. The ESP sends the themes on its SD
+        // card each time the menu opens; "(Default)" is added here (it's no
+        // theme, so the ESP doesn't list it). Not for Canvas.
+        // ------------------------------------------------------------------
+        private const string ThemeDefaultLabel = "(Default)";
+
+        private ToolStripMenuItem BuildThemeMenu(DeviceSession s)
+        {
+            var menu = MenuEntry("Theme");
+            menu.DropDownItems.Add(ConfigInfoItem("Loading..."));   // keeps the submenu arrow
+            menu.DropDownOpening += (o, e) => FillThemeMenu(menu, s);
+            return menu;
+        }
+
+        private void FillThemeMenu(ToolStripMenuItem menu, DeviceSession s)
+        {
+            ShowConfigInfo(menu, "Loading...");
+            _themeTimeout.Stop();
+            s.ThemeSeq++;
+            if (!_sessions.Contains(s) || !s.Receiver.SendThemeListRequest(s.ThemeSeq))
+            {
+                _themePendingSession = null;
+                _themePendingMenu = null;
+                ShowConfigInfo(menu, "(no answer)");
+                return;
+            }
+            _themePendingSession = s;
+            _themePendingMenu = menu;
+            _themeTimeout.Start();
+        }
+
+        private void OnThemeList(DeviceSession s, HidReceiver.EspConfigList list)
+        {
+            this.BeginInvoke((Action)(() =>
+            {
+                if (_themePendingMenu == null || _themePendingSession != s || list.Seq != s.ThemeSeq)
+                    return;   // answer to an older request, or another device's
+                var menu = _themePendingMenu;
+                _themePendingMenu = null;
+                _themePendingSession = null;
+                _themeTimeout.Stop();
+                if (menu.IsDisposed) return;   // menu closed and rebuilt meanwhile
+
+                var mode = list.Mode;
+                var items = new List<ToolStripItem>();
+                bool defaultActive = list.Active < 0;
+                items.Add(ConfigItem(ThemeDefaultLabel, defaultActive,
+                                     () => SelectEspTheme(s, mode, "", defaultActive)));
+                if (list.Names.Count == 0)
+                    items.Add(ConfigInfoItem("(no themes)"));
+                for (int i = 0; i < list.Names.Count; i++)
+                {
+                    string name = list.Names[i];
+                    bool isActive = i == list.Active;
+                    items.Add(ConfigItem(name, isActive, () => SelectEspTheme(s, mode, name, isActive)));
+                }
+                ReplaceDropDownItems(menu, items);
+            }));
+        }
+
+        private void ThemeTimeout_Tick(object sender, EventArgs e)
+        {
+            _themeTimeout.Stop();
+            if (_themePendingMenu == null) return;
+            if (!_themePendingMenu.IsDisposed)
+                ShowConfigInfo(_themePendingMenu, "(no answer)");   // not connected, or firmware without this command
+            _themePendingMenu = null;
+            _themePendingSession = null;
+        }
+
+        private void SelectEspTheme(DeviceSession s, HidReceiver.EspMode mode, string name, bool isActive)
+        {
+            if (isActive || !_sessions.Contains(s) || s.OtaRunning) return;
+            string label = name.Length > 0 ? name : ThemeDefaultLabel;
+            if (s.Mode != mode)
+            {
+                Log(s, $"Theme: ESP left {mode}, {label} not applied", LogError);
+                return;
+            }
+            if (s.Receiver.SendThemeSelect(mode, name))
+                Log(s, $"Theme: switch {mode} to {label} requested", LogMisc);
+            else
+                Log(s, $"Theme: failed to send {label}", LogError);
         }
 
         private void SelectCanvasConfig(string name, bool isActive)

@@ -141,6 +141,10 @@ public class HidReceiver : IHidSink
     // the read thread.
     public event Action<EspConfigList> OnConfigList;
 
+    // Same for the side icon theme list (SendThemeListRequest, page=0xF6).
+    // Active = -1 means Default (no theme). Invoked on the read thread.
+    public event Action<EspConfigList> OnThemeList;
+
     // Fires for Canvas mode events (page=0xF9: page request, touch, leave,
     // config list / select),
     // same contract as OnTouchpadReport. See CanvasLink.
@@ -232,6 +236,39 @@ public class HidReceiver : IHidSink
         var report = new byte[65];
         report[0] = 0x00;
         report[1] = 0x11;
+        report[2] = (byte)mode;
+        Buffer.BlockCopy(bytes, 0, report, 3, bytes.Length);
+        return WriteReport(report);
+    }
+
+    // ------------------------------------------------------------------
+    // Ask for the side icon themes on the ESP's SD card, with the current
+    // mode's one flagged: CMD 0x15 (HID_SYS_CMD_THEME_LIST), [2] = seq.
+    // Answered with page=0xF6 reports -> OnThemeList. Older firmware
+    // doesn't answer.
+    // ------------------------------------------------------------------
+    public bool SendThemeListRequest(byte seq)
+    {
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x15;
+        report[2] = seq;
+        return WriteReport(report);
+    }
+
+    // ------------------------------------------------------------------
+    // Make a theme the mode's side icon theme: CMD 0x16
+    // (HID_SYS_CMD_THEME_SELECT), [2] = mode, [3..] = theme name,
+    // NUL-terminated; empty = Default. The ESP ignores it unless it's still
+    // in that mode and the theme is on its SD card.
+    // ------------------------------------------------------------------
+    public bool SendThemeSelect(EspMode mode, string name)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(name ?? "");
+        if (bytes.Length > ConfigNameMaxBytes) return false;
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x16;
         report[2] = (byte)mode;
         Buffer.BlockCopy(bytes, 0, report, 3, bytes.Length);
         return WriteReport(report);
@@ -412,43 +449,51 @@ public class HidReceiver : IHidSink
     }
 
     // ------------------------------------------------------------------
-    // Config list entry (page=0xF8): [2] seq, [3] mode, [4] index,
-    // [5] total, [6] flags (0x01 = in use), [7..] name, NUL-terminated.
-    // total = 0: no configs (one entry, empty name). Read thread only.
+    // Config list entry (page=0xF8) and theme list entry (page=0xF6), same
+    // layout: [2] seq, [3] mode, [4] index, [5] total, [6] flags (0x01 = in
+    // use), [7..] name, NUL-terminated. total = 0: empty list (one entry,
+    // empty name). Read thread only.
     // ------------------------------------------------------------------
     private const byte ConfigPage = 0xF8;
-    private EspConfigList _cfgRx;
-    private int _cfgTotal;
+    private const byte ThemePage = 0xF6;
 
-    private void HandleConfigEntry(byte[] buf, int len)
+    private sealed class ListRx
+    {
+        public EspConfigList List;   // list being received, null = none
+        public int Total;
+    }
+    private readonly ListRx _cfgRx = new ListRx();
+    private readonly ListRx _themeRx = new ListRx();
+
+    private static void HandleListEntry(byte[] buf, int len, ListRx rx, Action<EspConfigList> done)
     {
         if (len < 8) return;
         byte seq = buf[2], index = buf[4], total = buf[5], flags = buf[6];
 
         if (index == 0)
         {
-            _cfgRx = new EspConfigList { Seq = seq, Mode = (EspMode)buf[3] };
-            _cfgTotal = total;
+            rx.List = new EspConfigList { Seq = seq, Mode = (EspMode)buf[3] };
+            rx.Total = total;
         }
-        else if (_cfgRx == null || _cfgRx.Seq != seq || _cfgRx.Names.Count != index)
+        else if (rx.List == null || rx.List.Seq != seq || rx.List.Names.Count != index)
         {
-            _cfgRx = null;   // an entry got lost: drop this list
+            rx.List = null;   // an entry got lost: drop this list
             return;
         }
 
-        if (_cfgTotal > 0)
+        if (rx.Total > 0)
         {
             int end = 7;
             while (end < len && buf[end] != 0) end++;
-            if ((flags & 0x01) != 0) _cfgRx.Active = _cfgRx.Names.Count;
-            _cfgRx.Names.Add(Encoding.UTF8.GetString(buf, 7, end - 7));
+            if ((flags & 0x01) != 0) rx.List.Active = rx.List.Names.Count;
+            rx.List.Names.Add(Encoding.UTF8.GetString(buf, 7, end - 7));
         }
 
-        if (_cfgTotal == 0 || _cfgRx.Names.Count >= _cfgTotal)
+        if (rx.Total == 0 || rx.List.Names.Count >= rx.Total)
         {
-            var done = _cfgRx;
-            _cfgRx = null;
-            OnConfigList?.Invoke(done);
+            var list = rx.List;
+            rx.List = null;
+            done?.Invoke(list);
         }
     }
 
@@ -509,7 +554,11 @@ public class HidReceiver : IHidSink
                 }
                 else if (page == ConfigPage)
                 {
-                    HandleConfigEntry(buf, len);
+                    HandleListEntry(buf, len, _cfgRx, OnConfigList);
+                }
+                else if (page == ThemePage)
+                {
+                    HandleListEntry(buf, len, _themeRx, OnThemeList);
                 }
                 else if (page == 0xFE)
                 {

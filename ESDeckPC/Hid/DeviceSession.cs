@@ -48,6 +48,9 @@ namespace ESDeckPC
         /// <summary>Last config list request sent to this device.</summary>
         public byte CfgSeq;
 
+        /// <summary>Last theme list request sent to this device.</summary>
+        public byte ThemeSeq;
+
         /// <summary>Canvas busy on another device: logged once per stay in
         /// Canvas mode, not for every page request.</summary>
         public bool CanvasRefusedLogged;
