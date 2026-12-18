@@ -88,6 +88,7 @@ namespace ESDeckPC
             // The sidebar is the page list: Clock first (fixed), then the data
             // pages, then the gear for Settings.
             sideView.FixedLeading = 1;
+            ucTheme.ThemeChanged += (s, e) => RefreshSidebar();   // preview only, nothing saved
             sideView.ItemClick += SideView_ItemClick;
             sideView.ItemMenu += SideView_ItemMenu;
             sideView.ItemMoved += SideView_ItemMoved;
@@ -115,15 +116,18 @@ namespace ESDeckPC
 
         private void RefreshSidebar()
         {
+            // Theme preview: the theme's icon where there is one, else the
+            // config's. The Clock's name on the ESP is "Clock" (ui_monitor.c).
+            ucTheme.SetSideIconsDir(_assetsSideIconsDir);
             var items = new List<SidebarItem>
             {
-                new SidebarItem(EspSidebarRenderer.Resolve(_assetsSideIconsDir, _cfg.Clock.SideIcon), "Clock"),
+                new SidebarItem(ucTheme.PageIcon(_cfg.Clock.SideIcon, "Clock"), "Clock"),
             };
             foreach (var p in _cfg.Pages)
-                items.Add(new SidebarItem(EspSidebarRenderer.Resolve(_assetsSideIconsDir, p.SideIcon), p.Name));
+                items.Add(new SidebarItem(ucTheme.PageIcon(p.SideIcon, p.Name), p.Name));
             int sel = _settingsSelected ? -1 : _selectedPage == null ? 0 : _cfg.Pages.IndexOf(_selectedPage) + 1;
             sideView.AllowAdd = _cfg.Pages.Count < MonitorPageLimits.MaxPages;
-            sideView.SetItems(items, EspSidebarRenderer.Resolve(_assetsSideIconsDir, _cfg.Settings.SideIcon),
+            sideView.SetItems(items, ucTheme.GearIcon(_cfg.Settings.SideIcon),
                               sel, _settingsSelected);
         }
 

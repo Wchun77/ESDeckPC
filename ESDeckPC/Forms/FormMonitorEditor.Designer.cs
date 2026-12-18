@@ -19,6 +19,7 @@
             this.TLPanel_FULL = new System.Windows.Forms.TableLayoutPanel();
             this.paneltop = new System.Windows.Forms.Panel();
             this.grpJson = new System.Windows.Forms.GroupBox();
+            this.ucTheme = new ESDeckPC.UC_ThemePreview();
             this.btnJsonSaveAs = new System.Windows.Forms.Button();
             this.lblJsonPath = new System.Windows.Forms.Label();
             this.btnJsonNew = new System.Windows.Forms.Button();
@@ -57,12 +58,23 @@
             // 
             // paneltop
             // 
+            this.paneltop.Controls.Add(this.ucTheme);
             this.paneltop.Controls.Add(this.grpJson);
             this.paneltop.Dock = System.Windows.Forms.DockStyle.Fill;
             this.paneltop.Location = new System.Drawing.Point(3, 3);
             this.paneltop.Name = "paneltop";
             this.paneltop.Size = new System.Drawing.Size(1040, 92);
             this.paneltop.TabIndex = 0;
+            // 
+            // ucTheme
+            // 
+            this.ucTheme.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(28)))), ((int)(((byte)(28)))), ((int)(((byte)(28)))));
+            this.ucTheme.Font = new System.Drawing.Font("Consolas", 9F);
+            this.ucTheme.Location = new System.Drawing.Point(317, 9);
+            this.ucTheme.Margin = new System.Windows.Forms.Padding(4);
+            this.ucTheme.Name = "ucTheme";
+            this.ucTheme.Size = new System.Drawing.Size(180, 76);
+            this.ucTheme.TabIndex = 4;
             // 
             // grpJson
             // 
@@ -224,6 +236,7 @@
         private System.Windows.Forms.Panel paneltop;
         private System.Windows.Forms.TableLayoutPanel TLPanel_BOTTOM;
         private System.Windows.Forms.GroupBox grpJson;
+        private ESDeckPC.UC_ThemePreview ucTheme;
         private System.Windows.Forms.Label lblJsonPath;
         private System.Windows.Forms.Button btnJsonNew;
         private System.Windows.Forms.Button btnJsonOpen;

@@ -10,12 +10,14 @@ namespace ESDeckPC
     /// with the Save dialogs, which point at the SD card -- after one save,
     /// the next Load would start on the card instead of the originals.
     /// One folder for images (Bg / Icon / Side Icon importers share it),
-    /// one for videos (Boot Animation).
+    /// one for videos (Boot Animation), one for firmware images (Firmware
+    /// Update -- usually the ESP-IDF build folder).
     /// </summary>
     internal static class SourceDirs
     {
         public static string Image => Read(() => Settings.Default.LastImageSourceDir);
         public static string Video => Read(() => Settings.Default.LastVideoSourceDir);
+        public static string Firmware => Read(() => Settings.Default.LastFirmwareDir);
 
         // A broken settings file must never take a Load button down with it:
         // without a remembered folder Windows just picks its own.
@@ -25,17 +27,17 @@ namespace ESDeckPC
             catch { return ""; }
         }
 
-        public static void RememberImage(string file) => Remember(file, false);
-        public static void RememberVideo(string file) => Remember(file, true);
+        public static void RememberImage(string file) => Remember(file, dir => Settings.Default.LastImageSourceDir = dir);
+        public static void RememberVideo(string file) => Remember(file, dir => Settings.Default.LastVideoSourceDir = dir);
+        public static void RememberFirmware(string file) => Remember(file, dir => Settings.Default.LastFirmwareDir = dir);
 
-        private static void Remember(string file, bool video)
+        private static void Remember(string file, System.Action<string> set)
         {
             string dir = Path.GetDirectoryName(file);
             if (string.IsNullOrEmpty(dir)) return;
             try
             {
-                if (video) Settings.Default.LastVideoSourceDir = dir;
-                else Settings.Default.LastImageSourceDir = dir;
+                set(dir);
                 Settings.Default.Save();
             }
             catch { /* settings file not writable: just don't remember */ }

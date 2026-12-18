@@ -46,5 +46,29 @@ namespace ESDeckPC.Properties {
                 this["LastVideoSourceDir"] = value;
             }
         }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string LastFirmwareDir {
+            get {
+                return ((string)(this["LastFirmwareDir"]));
+            }
+            set {
+                this["LastFirmwareDir"] = value;
+            }
+        }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string Hotkeys {
+            get {
+                return ((string)(this["Hotkeys"]));
+            }
+            set {
+                this["Hotkeys"] = value;
+            }
+        }
     }
 }

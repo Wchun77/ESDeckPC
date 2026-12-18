@@ -90,6 +90,7 @@ namespace ESDeckPC
             btnJsonSaveAs.Click += BtnJsonSaveAs_Click;
 
             sideView.FixedLeading = 0;
+            ucTheme.ThemeChanged += (s, e) => RefreshSidebar();   // preview only, nothing saved
             sideView.ItemClick += SideView_ItemClick;
             sideView.ItemMenu += SideView_ItemMenu;
             sideView.ItemMoved += SideView_ItemMoved;
@@ -129,12 +130,15 @@ namespace ESDeckPC
 
         private void RefreshSidebar()
         {
+            // Theme preview: the theme's icon where there is one, else the
+            // config's. The ESP keys a Mix page by its sidebar text (ui_mix.c).
+            ucTheme.SetSideIconsDir(SideIconsDir);
             var items = _cfg.Pages
-                .Select(p => new SidebarItem(EspSidebarRenderer.Resolve(SideIconsDir, p.SideIcon), p.Label))
+                .Select(p => new SidebarItem(ucTheme.PageIcon(p.SideIcon, p.Label), p.Label))
                 .ToList();
             int sel = _settingsSelected || _selected == null ? -1 : _cfg.Pages.IndexOf(_selected);
             sideView.AllowAdd = _cfg.Pages.Count < MixConfig.MaxPages;
-            sideView.SetItems(items, EspSidebarRenderer.Resolve(SideIconsDir, _cfg.Settings.SideIcon),
+            sideView.SetItems(items, ucTheme.GearIcon(_cfg.Settings.SideIcon),
                               sel, _settingsSelected);
         }
 

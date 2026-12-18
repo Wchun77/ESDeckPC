@@ -61,6 +61,11 @@ namespace ESDeckPC
         private DeviceSession _cfgPendingSession;     // device whose config list is awaited; null = none
         private ToolStripMenuItem _cfgPendingMenu;    // Config menu waiting for that list; null = none
         private readonly System.Windows.Forms.Timer _cfgTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
+        // Global hotkeys (Hotkeys... on the toolbar), kept in the user settings.
+        private GlobalHotkeys _hotkeys;
+        private List<HotkeyBinding> _hotkeyList = new List<HotkeyBinding>();
+        private List<HotkeyBinding> _hotkeyFailed = new List<HotkeyBinding>();
+
         private DeviceSession _themePendingSession;   // device whose theme list is awaited; null = none
         private ToolStripMenuItem _themePendingMenu;  // Theme menu waiting for that list; null = none
         private readonly System.Windows.Forms.Timer _themeTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
@@ -106,6 +111,13 @@ namespace ESDeckPC
             };
             _tsMenuDevice.DropDown.Opening += (s, e) => RebuildToolbarDevice();
             toolStrip.Items.Insert(toolStrip.Items.IndexOf(tsSep1), _tsMenuDevice);
+
+            var tsBtnHotkeys = new ToolStripButton("Hotkeys")
+            {
+                ForeColor = Color.FromArgb(220, 220, 220),
+            };
+            tsBtnHotkeys.Click += (s, e) => EditHotkeys();
+            toolStrip.Items.Insert(toolStrip.Items.IndexOf(tsSep1), tsBtnHotkeys);
 
             // Modes: every mode's editor in one menu (the designer's
             // Deck / Monitor / Media / TouchPad buttons are folded in here),
@@ -228,6 +240,10 @@ namespace ESDeckPC
             RebuildToolbarDevice();
             RebuildTrayDevice();
             UpdateHidStatus();
+
+            _hotkeys = new GlobalHotkeys();
+            _hotkeys.Pressed += RunHotkey;
+            ApplyHotkeys(HotkeyBinding.Load());
 
             DiscordRpcClient.Instance.ConnectionChanged +=
                 connected => SetDiscordStatus(connected);
@@ -1203,8 +1219,10 @@ namespace ESDeckPC
             {
                 dlg.Title = $"Select ESDeck firmware (.bin) for {forWhom}";
                 dlg.Filter = "Firmware image (*.bin)|*.bin";
+                dlg.InitialDirectory = SourceDirs.Firmware;   // last firmware's folder ("" = Windows decides)
                 if (dlg.ShowDialog() != DialogResult.OK) return null;
                 path = dlg.FileName;
+                SourceDirs.RememberFirmware(path);
             }
 
             byte[] image;
@@ -1432,6 +1450,165 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
+        // Global hotkeys: the user's own (Hotkeys... on the toolbar), stored
+        // in the user settings, so each PC has its own set. Actions on an
+        // ESDeck go to every connected one, or to the one whose USB serial
+        // the hotkey names (a board that isn't plugged in: nothing happens).
+        // ------------------------------------------------------------------
+
+        /// <summary>Registers list with Windows and logs the combinations
+        /// another program already holds.</summary>
+        private void ApplyHotkeys(List<HotkeyBinding> list)
+        {
+            _hotkeyList = list;
+            _hotkeyFailed = _hotkeys.Register(list);
+            foreach (var b in _hotkeyFailed)
+                AppendLog($"Hotkey {b.KeyText} ({b.ActionText}): taken by another program, not active", LogError);
+        }
+
+        /// <summary>Every ESDeck the device list offers as a target: the
+        /// connected ones, the ones seen this run, and the ones the hotkeys
+        /// already name.</summary>
+        private List<KeyValuePair<string, string>> HotkeyDevices()
+        {
+            var bySerial = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var s in _sessions)
+                if (s.Serial.Length > 0) bySerial[s.Serial] = s.Label;
+            foreach (var kv in _nameBySerial)
+                if (!bySerial.ContainsKey(kv.Key)) bySerial[kv.Key] = kv.Value;
+            foreach (var b in _hotkeyList)
+                if (b.Target.Length > 0 && !bySerial.ContainsKey(b.Target)) bySerial[b.Target] = b.TargetName;
+            return new List<KeyValuePair<string, string>>(bySerial);
+        }
+
+        private void EditHotkeys()
+        {
+            _hotkeys.UnregisterAll();   // pressing them while recording must not run them
+            List<HotkeyBinding> result = null;
+            try
+            {
+                using (var dlg = new FormHotkeys(_hotkeyList, HotkeyDevices(), _hotkeyFailed))
+                {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) result = dlg.Result;
+                }
+            }
+            finally
+            {
+                if (result == null) ApplyHotkeys(_hotkeyList);   // cancelled: back as they were
+            }
+            if (result == null) return;
+
+            if (!HotkeyBinding.Save(result))
+                AppendLog("Hotkeys: cannot write the user settings, kept for this run only", LogError);
+            ApplyHotkeys(result);
+            AppendLog($"Hotkeys: {result.Count - _hotkeyFailed.Count} active", LogMisc);
+            if (_hotkeyFailed.Count > 0)
+            {
+                var keys = new List<string>();
+                foreach (var b in _hotkeyFailed) keys.Add($"{b.KeyText}  ({b.ActionText})");
+                MessageBox.Show(this, "These are taken by another program and don't work:\n\n" +
+                                string.Join("\n", keys), "Hotkeys", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        /// <summary>The connected ESDecks a hotkey acts on (logs when none).</summary>
+        private List<DeviceSession> HotkeyTargets(HotkeyBinding b)
+        {
+            var list = b.Target.Length == 0
+                ? new List<DeviceSession>(_sessions)
+                : _sessions.FindAll(s => string.Equals(s.Serial, b.Target, StringComparison.OrdinalIgnoreCase));
+            if (list.Count == 0)
+                AppendLog($"Hotkey {b.KeyText}: {(b.Target.Length == 0 ? "no ESDeck connected" : b.TargetText + " not connected")}", LogMisc);
+            return list;
+        }
+
+        private void RunHotkey(HotkeyBinding b)
+        {
+            switch (b.Action)
+            {
+                case HotkeyAction.ToggleWindow:
+                    // in front: back to the tray (as the X button does); hidden,
+                    // minimized or behind other windows: brought up
+                    if (Visible && WindowState != FormWindowState.Minimized && Form.ActiveForm == this) Hide();
+                    else ShowMainWindow();
+                    break;
+
+                case HotkeyAction.OpenEditor:
+                    OpenEditor(b.Mode);
+                    break;
+
+                case HotkeyAction.OpenCurrentEditor:
+                {
+                    var s = HotkeyTargets(b).Find(x => x.Mode != null);
+                    if (s != null) OpenEditor(s.Mode.Value);
+                    break;
+                }
+
+                case HotkeyAction.SwitchMode:
+                    foreach (var s in HotkeyTargets(b)) SwitchMode(s, b.Mode);
+                    break;
+
+                case HotkeyAction.NextMode:
+                case HotkeyAction.PrevMode:
+                    foreach (var s in HotkeyTargets(b)) CycleMode(s, b.Action == HotkeyAction.NextMode ? 1 : -1);
+                    break;
+
+                case HotkeyAction.StorageMode:
+                    foreach (var s in HotkeyTargets(b)) StorageMode(s);   // asks first, like the menu
+                    break;
+
+                case HotkeyAction.FinishStorage:
+                {
+                    var cards = EsDeckDrive.FindCards();
+                    if (b.Target.Length > 0)
+                        cards = cards.FindAll(c => string.Equals(c.Serial, b.Target, StringComparison.OrdinalIgnoreCase));
+                    if (cards.Count == 0)
+                        AppendLog($"Hotkey {b.KeyText}: no ESDeck in Storage Mode", LogMisc);
+                    else
+                        FinishStorage(cards);
+                    break;
+                }
+
+                case HotkeyAction.FirmwareUpdate:
+                {
+                    var targets = HotkeyTargets(b).FindAll(x => !x.OtaRunning);
+                    if (targets.Count == 0) break;
+                    if (b.Target.Length == 0 && _sessions.Count > 1) FirmwareUpdateAll();
+                    else FirmwareUpdate(targets[0]);
+                    break;
+                }
+            }
+        }
+
+        /// <summary>Next / previous mode in the Mode menu's order, skipping
+        /// the ones the device can't enter now (no SD card).</summary>
+        private void CycleMode(DeviceSession s, int step)
+        {
+            if (s.Mode == null || s.OtaRunning) return;
+            int n = ModeOrder.Length;
+            int at = Array.IndexOf(ModeOrder, s.Mode.Value);
+            if (at < 0) return;
+            for (int i = 1; i < n; i++)
+            {
+                var m = ModeOrder[((at + step * i) % n + n) % n];
+                if (s.Receiver.ModeAvailable(m)) { SwitchMode(s, m); return; }
+            }
+        }
+
+        private void OpenEditor(HidReceiver.EspMode mode)
+        {
+            switch (mode)
+            {
+                case HidReceiver.EspMode.Deck: SingleWindow.Show(() => new FormDeckEditor()); break;
+                case HidReceiver.EspMode.Monitor: SingleWindow.Show(() => new FormMonitorEditor()); break;
+                case HidReceiver.EspMode.Media: SingleWindow.Show(() => new FormMediaEditor()); break;
+                case HidReceiver.EspMode.Touchpad: SingleWindow.Show(() => new FormTouchpadEditor()); break;
+                case HidReceiver.EspMode.Mix: SingleWindow.Show(() => new FormMixEditor()); break;
+                case HidReceiver.EspMode.Canvas: SingleWindow.Show(() => new FormCanvasEditor(_canvas?.Bridge)); break;
+            }
+        }
+
+        // ------------------------------------------------------------------
         // Tray handlers
         // ------------------------------------------------------------------
 
@@ -1476,6 +1653,7 @@ namespace ESDeckPC
             _audioLevel.Dispose();
             _audioLevelSender.Dispose();
             _canvas.Dispose();
+            _hotkeys?.Dispose();
             foreach (var sess in _sessions) sess.Receiver.Stop();
             DiscordRpcClient.Instance.Dispose();
             notifyIcon.Visible = false;

@@ -81,6 +81,7 @@ namespace ESDeckPC
             sideView.ItemMenu += SideView_ItemMenu;
             sideView.ItemMoved += (s, e) => MovePage(e.From, e.To);
             sideView.AddClick += (s, e) => AddPage();
+            ucTheme.ThemeChanged += (s, e) => RefreshSidebar();   // preview only, nothing saved
             txtPageName.TextChanged += TxtPageName_TextChanged;
             ucSideIcon.Changed += UcSideIcon_Changed;
             ucBg.PreviewInvalidated += UcBg_PreviewInvalidated;
@@ -312,11 +313,13 @@ namespace ESDeckPC
 
         private void RefreshSidebar()
         {
+            // Theme preview: the theme's icon where there is one, else the config's
+            ucTheme.SetSideIconsDir(_assetsSideIconsDir);
             var items = _deckConfig.Pages
-                .Select(p => new SidebarItem(EspSidebarRenderer.Resolve(_assetsSideIconsDir, p.SideIcon), p.Name))
+                .Select(p => new SidebarItem(ucTheme.PageIcon(p.SideIcon, p.Name), p.Name))
                 .ToList();
             sideView.AllowAdd = _deckConfig.Pages.Count < MaxPages;
-            sideView.SetItems(items, EspSidebarRenderer.Resolve(_assetsSideIconsDir, _deckConfig.Settings.SideIcon),
+            sideView.SetItems(items, ucTheme.GearIcon(_deckConfig.Settings.SideIcon),
                               _settingsSelected ? -1 : _pageIdx, _settingsSelected);
             UpdateStatus();
         }
