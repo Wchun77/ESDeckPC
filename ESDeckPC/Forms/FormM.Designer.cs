@@ -293,7 +293,7 @@
             this.txtLog.Size = new System.Drawing.Size(844, 376);
             this.txtLog.TabIndex = 0;
             this.txtLog.Text = "";
-            this.txtLog.WordWrap = false;
+            this.txtLog.WordWrap = true;
             // 
             // timerHid
             // 
