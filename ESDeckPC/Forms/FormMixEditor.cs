@@ -30,6 +30,7 @@ namespace ESDeckPC
         private string _root = null;
 
         private UC_SideIconField _ucSideIcon = null;
+        private UC_PageNameField _ucName = null;              // Deck / Monitor pages, above the Side Icon field
         private UC_MonitorSettingsPanel _ucSettings = null;   // same bg_image-only panel Monitor uses
         private readonly MonitorSettingsCfg _settingsProxy = new MonitorSettingsCfg();
         private bool _settingsBound = false;
@@ -96,6 +97,8 @@ namespace ESDeckPC
 
             _ucSideIcon = new UC_SideIconField { Dock = DockStyle.Top };
             _ucSideIcon.Changed += SideIcon_Changed;
+            _ucName = new UC_PageNameField { Dock = DockStyle.Top };
+            _ucName.Changed += PageName_Changed;
 
             // Deck pages: the same button editing as the Deck editor, buttons
             // move between this Mix's Deck pages.
@@ -116,7 +119,10 @@ namespace ESDeckPC
         //   click        page / gear -> its settings
         //   drag         reorder
         //   "+"          add a page (choose its type)
-        //   right click  Rename / Delete / Add Page
+        //   right click  Delete / Add Page
+        // Deck / Monitor page names are edited in the Page name field, the
+        // same as in the Deck / Monitor editors. Media / Touchpad have no
+        // name of their own: the sidebar shows the type.
         // A Deck button dragged out of the preview onto another Deck page
         // moves there.
         // ------------------------------------------------------------------
@@ -144,12 +150,6 @@ namespace ESDeckPC
             if (e.Index >= 0 && e.Index < _cfg.Pages.Count)
             {
                 var page = _cfg.Pages[e.Index];
-                if (CanRename(page))
-                {
-                    var miRename = new ToolStripMenuItem("Rename...");
-                    miRename.Click += (s, ev) => RenamePage(page);
-                    cms.Items.Add(miRename);
-                }
                 var miDelete = new ToolStripMenuItem("Delete");
                 miDelete.Click += (s, ev) => DeletePage(page);
                 cms.Items.Add(miDelete);
@@ -179,16 +179,38 @@ namespace ESDeckPC
             RefreshSidebar();
         }
 
-        /// <summary>Show uc in the properties panel with the Side Icon field above it.</summary>
-        private void HostPanel(Control uc, string sideIcon, string fallbackText)
+        private void PageName_Changed(object sender, EventArgs e)
+        {
+            var page = _selected;
+            if (_binding || _settingsSelected || page == null) return;
+            if (page.Deck != null) page.Deck.Name = _ucName.PageName;
+            else if (page.Monitor != null) page.Monitor.Name = _ucName.PageName;
+            else return;
+
+            _binding = true;   // its button shows the name when there's no icon
+            try { _ucSideIcon.Bind(page.SideIcon, SideIconsDir, page.Label); }
+            finally { _binding = false; }
+            if (page.Deck != null) _deckEditing.SyncMoveTargets();   // names in the preview's Move to Page menu
+            RefreshSidebar();
+        }
+
+        /// <summary>Show uc in the properties panel with the Side Icon field
+        /// above it, and the Page name field above that when pageName isn't
+        /// null (Deck / Monitor pages).</summary>
+        private void HostPanel(Control uc, string sideIcon, string fallbackText, string pageName = null)
         {
             pnlSettingsHost.SuspendLayout();
             pnlSettingsHost.Controls.Clear();
             if (uc != null) pnlSettingsHost.Controls.Add(uc);
-            pnlSettingsHost.Controls.Add(_ucSideIcon);   // added last = docked first = on top
+            pnlSettingsHost.Controls.Add(_ucSideIcon);   // added later = docked earlier = higher up
+            if (pageName != null) pnlSettingsHost.Controls.Add(_ucName);
             pnlSettingsHost.ResumeLayout();
             _binding = true;
-            try { _ucSideIcon.Bind(sideIcon ?? "", SideIconsDir, fallbackText); }
+            try
+            {
+                _ucSideIcon.Bind(sideIcon ?? "", SideIconsDir, fallbackText);
+                if (pageName != null) _ucName.Bind(pageName);
+            }
             finally { _binding = false; }
         }
 
@@ -216,12 +238,15 @@ namespace ESDeckPC
         }
 
         // ------------------------------------------------------------------
-        // Add / Rename / Delete page
+        // Add / Delete page
         // ------------------------------------------------------------------
 
         private bool HasClock => _cfg.Pages.Any(p => p.Type == MixPage.TypeClock);
 
-        private static bool CanRename(MixPage p) => p.Deck != null || p.Monitor != null || p.Plain != null;
+        // One Media and one Touchpad per Mix: a second one would be the same
+        // page again (their only setting is the background).
+        private bool HasMedia => _cfg.Pages.Any(p => p.Type == MixPage.TypeMedia);
+        private bool HasTouchpad => _cfg.Pages.Any(p => p.Type == MixPage.TypeTouchpad);
 
         private List<ToolStripItem> AddPageItems()
         {
@@ -237,8 +262,8 @@ namespace ESDeckPC
                 Item("Deck Page", MixPage.TypeDeck),
                 Item("Monitor Page", MixPage.TypeMonitor),
                 Item("Clock", MixPage.TypeClock, !HasClock),   // one Clock look per Mix (ui_mix.h)
-                Item("Media", MixPage.TypeMedia),
-                Item("Touchpad", MixPage.TypeTouchpad),
+                Item("Media", MixPage.TypeMedia, !HasMedia),
+                Item("Touchpad", MixPage.TypeTouchpad, !HasTouchpad),
                 new ToolStripSeparator(),
                 ImportItem(room),
             };
@@ -261,7 +286,7 @@ namespace ESDeckPC
                                 MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            using (var dlg = new FormMixImport(_root, MixConfig.MaxPages - _cfg.Pages.Count, HasClock))
+            using (var dlg = new FormMixImport(_root, MixConfig.MaxPages - _cfg.Pages.Count, HasClock, HasMedia, HasTouchpad))
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Result.Count == 0) return;
                 ReadUiIntoConfig();
@@ -303,32 +328,16 @@ namespace ESDeckPC
                     page = MixPage.NewClock();
                     break;
                 case MixPage.TypeMedia:
+                    if (HasMedia) return;
                     page = MixPage.NewMedia();
                     break;
                 default:
+                    if (HasTouchpad) return;
                     page = MixPage.NewTouchpad();
                     break;
             }
             _cfg.Pages.Add(page);
             ShowEntry(page);
-        }
-
-        private void RenamePage(MixPage page)
-        {
-            bool plain = page.Plain != null;
-            string current = page.Deck?.Name ?? page.Monitor?.Name ?? page.Plain?.Name ?? "";
-            string name = FormPageNamePrompt.Show(this, plain ? "Page name (empty = type name)" : "Rename page", current);
-            if (name == null) return;
-            name = name.Trim();
-            if (!plain && name.Length == 0) return;
-
-            ReadUiIntoConfig();
-            if (page.Deck != null) page.Deck.Name = name;
-            else if (page.Monitor != null) page.Monitor.Name = name;
-            else page.Plain.Name = name.Length == 0 ? null : name;
-
-            if (page == _selected) ShowEntry(page);   // the panel shows the name
-            else RefreshSidebar();
         }
 
         private void DeletePage(MixPage page)
@@ -375,7 +384,7 @@ namespace ESDeckPC
                         _ucMonPage = new UC_MonitorPageSettings { Dock = DockStyle.Top };
                         _ucMonPage.PreviewInvalidated += (s, e) => RefreshPreview();
                     }
-                    HostPanel(_ucMonPage, page.SideIcon, page.Label);
+                    HostPanel(_ucMonPage, page.SideIcon, page.Label, page.Monitor.Name ?? "");
                     _ucMonPage.ApplyConfig(page.Monitor, BgDir);
                     break;
 
@@ -397,7 +406,7 @@ namespace ESDeckPC
                         _ucBg = new UC_MediaBgPanel { Dock = DockStyle.Top };
                         _ucBg.PreviewInvalidated += (s, e) => RefreshPreview();
                     }
-                    HostPanel(_ucBg, page.SideIcon, page.Label);
+                    HostPanel(_ucBg, page.SideIcon, page.Label, page.Deck != null ? page.Deck.Name ?? "" : null);
                     _ucBg.ApplyConfig(PageBg(page), BgDir, MixPage.TypeName(page.Type) + " Background");
                     break;
 

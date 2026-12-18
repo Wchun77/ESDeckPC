@@ -37,7 +37,6 @@
             this.cmbCell2 = new System.Windows.Forms.ComboBox();
             this.cmbCell1 = new System.Windows.Forms.ComboBox();
             this.cmbCell0 = new System.Windows.Forms.ComboBox();
-            this.txtPageName = new System.Windows.Forms.TextBox();
             this.grpPageBg.SuspendLayout();
             this.grpCells.SuspendLayout();
             this.SuspendLayout();
@@ -48,7 +47,7 @@
             this.grpPageBg.Controls.Add(this.btnPageBgBrowse);
             this.grpPageBg.Controls.Add(this.btnPageBgClear);
             this.grpPageBg.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(210)))), ((int)(((byte)(210)))), ((int)(((byte)(210)))));
-            this.grpPageBg.Location = new System.Drawing.Point(12, 175);
+            this.grpPageBg.Location = new System.Drawing.Point(12, 129);
             this.grpPageBg.Name = "grpPageBg";
             this.grpPageBg.Size = new System.Drawing.Size(234, 86);
             this.grpPageBg.TabIndex = 10;
@@ -88,7 +87,7 @@
             this.grpCells.Controls.Add(this.cmbCell1);
             this.grpCells.Controls.Add(this.cmbCell0);
             this.grpCells.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(210)))), ((int)(((byte)(210)))), ((int)(((byte)(210)))));
-            this.grpCells.Location = new System.Drawing.Point(12, 58);
+            this.grpCells.Location = new System.Drawing.Point(12, 12);
             this.grpCells.Name = "grpCells";
             this.grpCells.Size = new System.Drawing.Size(234, 111);
             this.grpCells.TabIndex = 11;
@@ -171,22 +170,11 @@
             this.cmbCell0.Size = new System.Drawing.Size(107, 22);
             this.cmbCell0.TabIndex = 3;
             // 
-            // txtPageName
-            // 
-            this.txtPageName.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(45)))), ((int)(((byte)(45)))), ((int)(((byte)(48)))));
-            this.txtPageName.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(220)))), ((int)(((byte)(220)))), ((int)(((byte)(220)))));
-            this.txtPageName.Location = new System.Drawing.Point(12, 15);
-            this.txtPageName.Name = "txtPageName";
-            this.txtPageName.ReadOnly = true;
-            this.txtPageName.Size = new System.Drawing.Size(234, 22);
-            this.txtPageName.TabIndex = 12;
-            // 
             // UC_MonitorPageSettings
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 14F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(28)))), ((int)(((byte)(28)))), ((int)(((byte)(28)))));
-            this.Controls.Add(this.txtPageName);
             this.Controls.Add(this.grpCells);
             this.Controls.Add(this.grpPageBg);
             this.Font = new System.Drawing.Font("Consolas", 9F);
@@ -208,7 +196,6 @@
         private System.Windows.Forms.Button btnPageBgBrowse;
         private System.Windows.Forms.Button btnPageBgClear;
         private System.Windows.Forms.GroupBox grpCells;
-        private System.Windows.Forms.TextBox txtPageName;
         private System.Windows.Forms.ComboBox cmbCell3;
         private System.Windows.Forms.ComboBox cmbCell2;
         private System.Windows.Forms.ComboBox cmbCell1;

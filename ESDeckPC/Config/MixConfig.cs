@@ -45,13 +45,11 @@ namespace ESDeckPC
         public string SideIcon { get; set; } = "";
     }
 
-    /// <summary>Media / Touchpad page in a Mix: just its background.</summary>
+    /// <summary>Media / Touchpad page in a Mix: just its background. No
+    /// name: the sidebar shows the type (a "name" in an older file is
+    /// dropped on save).</summary>
     public class MixPlainPage
     {
-        // empty = the type's name on the sidebar
-        [JsonProperty("name", NullValueHandling = NullValueHandling.Ignore)]
-        public string Name { get; set; }
-
         [JsonProperty("bg_image")]
         public string BgImage { get; set; } = "";
 
@@ -133,7 +131,7 @@ namespace ESDeckPC
         {
             get
             {
-                string name = Deck?.Name ?? Monitor?.Name ?? Plain?.Name ?? (string)Unknown?["name"];
+                string name = Deck?.Name ?? Monitor?.Name ?? (string)Unknown?["name"];
                 return string.IsNullOrEmpty(name) ? TypeName(Type) : name;
             }
         }

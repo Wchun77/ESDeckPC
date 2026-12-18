@@ -42,6 +42,10 @@ namespace ESDeckPC
         // up -- writes the selected entry's side_icon (Clock / page / gear).
         private UC_SideIconField _ucSideIcon = null;
 
+        // "Page name" field above the Side Icon field, data pages only (same
+        // as the Deck editor's) -- writes the selected page's name.
+        private UC_PageNameField _ucName = null;
+
         private static readonly Color ColMenuBack = Color.FromArgb(45, 45, 48);
         private static readonly Color ColMenuFore = Color.FromArgb(220, 220, 220);
 
@@ -91,6 +95,8 @@ namespace ESDeckPC
 
             _ucSideIcon = new UC_SideIconField { Dock = DockStyle.Top };
             _ucSideIcon.Changed += SideIcon_Changed;
+            _ucName = new UC_PageNameField { Dock = DockStyle.Top };
+            _ucName.Changed += PageName_Changed;
 
             ShowClockSettings();
 
@@ -163,15 +169,28 @@ namespace ESDeckPC
             RefreshSidebar();
         }
 
-        /// <summary>Show uc in the properties panel with the Side Icon field above it.</summary>
-        private void HostPanel(Control uc, string sideIcon, string fallbackText)
+        private void PageName_Changed(object sender, EventArgs e)
+        {
+            var page = _selectedPage;
+            if (page == null) return;
+            page.Name = _ucName.PageName;
+            _ucSideIcon.Bind(page.SideIcon, _assetsSideIconsDir, page.Name);   // its button shows the name when there's no icon
+            RefreshSidebar();   // a button without a side icon shows the name
+        }
+
+        /// <summary>Show uc in the properties panel with the Side Icon field
+        /// above it, and the Page name field above that when pageName isn't
+        /// null (data pages).</summary>
+        private void HostPanel(Control uc, string sideIcon, string fallbackText, string pageName = null)
         {
             pnlSettingsHost.SuspendLayout();
             pnlSettingsHost.Controls.Clear();
             pnlSettingsHost.Controls.Add(uc);
-            pnlSettingsHost.Controls.Add(_ucSideIcon);   // added last = docked first = on top
+            pnlSettingsHost.Controls.Add(_ucSideIcon);   // added later = docked earlier = higher up
+            if (pageName != null) pnlSettingsHost.Controls.Add(_ucName);
             pnlSettingsHost.ResumeLayout();
             _ucSideIcon.Bind(sideIcon, _assetsSideIconsDir, fallbackText);
+            if (pageName != null) _ucName.Bind(pageName);
         }
 
         private ContextMenuStrip BuildDarkMenu()
@@ -269,7 +288,7 @@ namespace ESDeckPC
                 _ucPage.PreviewInvalidated += (s, e) => RefreshPreview();
             }
 
-            HostPanel(_ucPage, page.SideIcon, page.Name);
+            HostPanel(_ucPage, page.SideIcon, page.Name, page.Name ?? "");
 
             _ucPage.ApplyConfig(page, _assetsBackgroundsDir);
 

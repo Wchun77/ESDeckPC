@@ -18,6 +18,8 @@ namespace ESDeckPC
     {
         private readonly int _room;      // pages the Mix still has room for
         private readonly bool _hasClock; // the Mix already has a Clock (one per Mix)
+        private readonly bool _hasMedia; // ... a Media page (one per Mix)
+        private readonly bool _hasTouchpad; // ... a Touchpad page (one per Mix)
 
         /// <summary>The checked pages, in list order (set on Import).</summary>
         public List<MixPage> Result { get; } = new List<MixPage>();
@@ -34,11 +36,13 @@ namespace ESDeckPC
 
         /// <param name="root">SD card root (holds config\).</param>
         /// <param name="room">How many more pages fit in the Mix.</param>
-        public FormMixImport(string root, int room, bool hasClock)
+        public FormMixImport(string root, int room, bool hasClock, bool hasMedia, bool hasTouchpad)
         {
             InitializeComponent();
             _room = room;
             _hasClock = hasClock;
+            _hasMedia = hasMedia;
+            _hasTouchpad = hasTouchpad;
 
             foreach (var btn in new[] { btnOk, btnCancel })
             {
@@ -188,21 +192,36 @@ namespace ESDeckPC
         private void BtnOk_Click(object sender, EventArgs e)
         {
             Result.Clear();
-            bool clock = _hasClock;
-            int skippedClocks = 0;
+            // One Clock, one Media and one Touchpad per Mix: the first one
+            // checked is taken (if the Mix has none yet), the rest left out.
+            var single = new Dictionary<string, bool>
+            {
+                { MixPage.TypeClock, _hasClock },
+                { MixPage.TypeMedia, _hasMedia },
+                { MixPage.TypeTouchpad, _hasTouchpad },
+            };
+            var skipped = new Dictionary<string, int>();
             foreach (var node in CheckedPages())
             {
                 var page = ((Func<MixPage>)node.Tag)();
-                if (page.Type == MixPage.TypeClock)
+                if (single.TryGetValue(page.Type, out bool taken))
                 {
-                    if (clock) { skippedClocks++; continue; }   // one Clock per Mix
-                    clock = true;
+                    if (taken)
+                    {
+                        skipped.TryGetValue(page.Type, out int n);
+                        skipped[page.Type] = n + 1;
+                        continue;
+                    }
+                    single[page.Type] = true;
                 }
                 Result.Add(page);
             }
-            if (skippedClocks > 0)
-                MessageBox.Show(this, $"A Mix has one Clock: {skippedClocks} Clock page(s) left out.",
+            if (skipped.Count > 0)
+            {
+                string list = string.Join("\n", skipped.Select(kv => $"{MixPage.TypeName(kv.Key)}: {kv.Value} page(s) left out"));
+                MessageBox.Show(this, "A Mix has one Clock, one Media and one Touchpad:\n" + list,
                                 "Import Pages", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             DialogResult = DialogResult.OK;
         }
     }

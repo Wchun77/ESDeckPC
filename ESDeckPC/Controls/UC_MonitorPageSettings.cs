@@ -90,7 +90,6 @@ namespace ESDeckPC
             {
                 BoundPage = page;
 
-                txtPageName.Text = page.Name ?? "";
                 txtPageBgImage.Text = page.BgImage ?? "";
 
                 _bgBitmap?.Dispose();
@@ -120,7 +119,7 @@ namespace ESDeckPC
 
         public void ReadConfig(MonitorPageCfg page)
         {
-            page.Name = txtPageName.Text;
+            // Name: the host's UC_PageNameField writes page.Name as you type
             page.BgImage = txtPageBgImage.Text;
 
             var combos = CellCombos();
