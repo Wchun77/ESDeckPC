@@ -11,13 +11,15 @@ namespace ESDeckPC
     /// the next Load would start on the card instead of the originals.
     /// One folder for images (Bg / Icon / Side Icon importers share it),
     /// one for videos (Boot Animation), one for firmware images (Firmware
-    /// Update -- usually the ESP-IDF build folder).
+    /// Update -- usually the ESP-IDF build folder), one for saved device
+    /// logs (Device > Save Log).
     /// </summary>
     internal static class SourceDirs
     {
         public static string Image => Read(() => Settings.Default.LastImageSourceDir);
         public static string Video => Read(() => Settings.Default.LastVideoSourceDir);
         public static string Firmware => Read(() => Settings.Default.LastFirmwareDir);
+        public static string Log => Read(() => Settings.Default.LastLogDir);
 
         // A broken settings file must never take a Load button down with it:
         // without a remembered folder Windows just picks its own.
@@ -30,6 +32,7 @@ namespace ESDeckPC
         public static void RememberImage(string file) => Remember(file, dir => Settings.Default.LastImageSourceDir = dir);
         public static void RememberVideo(string file) => Remember(file, dir => Settings.Default.LastVideoSourceDir = dir);
         public static void RememberFirmware(string file) => Remember(file, dir => Settings.Default.LastFirmwareDir = dir);
+        public static void RememberLog(string file) => Remember(file, dir => Settings.Default.LastLogDir = dir);
 
         private static void Remember(string file, System.Action<string> set)
         {

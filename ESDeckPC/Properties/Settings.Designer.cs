@@ -70,5 +70,17 @@ namespace ESDeckPC.Properties {
                 this["Hotkeys"] = value;
             }
         }
+        
+        [global::System.Configuration.UserScopedSettingAttribute()]
+        [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
+        [global::System.Configuration.DefaultSettingValueAttribute("")]
+        public string LastLogDir {
+            get {
+                return ((string)(this["LastLogDir"]));
+            }
+            set {
+                this["LastLogDir"] = value;
+            }
+        }
     }
 }

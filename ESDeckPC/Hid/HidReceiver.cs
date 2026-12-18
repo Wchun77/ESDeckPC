@@ -141,6 +141,11 @@ public class HidReceiver : IHidSink
     // the read thread.
     public event Action<EspConfigList> OnConfigList;
 
+    // Fires when a whole device log (SendLogDumpRequest) has arrived: seq,
+    // the log bytes (UTF-8 text, "\n" lines), and whether the device's
+    // 64KB buffer had already wrapped (oldest lines gone). Read thread.
+    public event Action<byte, byte[], bool> OnDeviceLog;
+
     // Same for the side icon theme list (SendThemeListRequest, page=0xF6).
     // Active = -1 means Default (no theme). Invoked on the read thread.
     public event Action<EspConfigList> OnThemeList;
@@ -271,6 +276,20 @@ public class HidReceiver : IHidSink
         report[1] = 0x16;
         report[2] = (byte)mode;
         Buffer.BlockCopy(bytes, 0, report, 3, bytes.Length);
+        return WriteReport(report);
+    }
+
+    // ------------------------------------------------------------------
+    // Ask for the device log (its 64KB ring buffer): CMD 0x17
+    // (HID_SYS_CMD_LOG_DUMP), [2] = seq. Answered with page=0xF5 reports ->
+    // OnDeviceLog. Older firmware doesn't answer.
+    // ------------------------------------------------------------------
+    public bool SendLogDumpRequest(byte seq)
+    {
+        var report = new byte[65];
+        report[0] = 0x00;
+        report[1] = 0x17;
+        report[2] = seq;
         return WriteReport(report);
     }
 
@@ -457,6 +476,38 @@ public class HidReceiver : IHidSink
     private const byte ConfigPage = 0xF8;
     private const byte ThemePage = 0xF6;
 
+    // ------------------------------------------------------------------
+    // Device log chunk (page=0xF5): [2] seq, [3] flags (0x01 first,
+    // 0x02 last, 0x04 older lines dropped), [4] n, [5 .. 5+n) log bytes.
+    // Read thread only.
+    // ------------------------------------------------------------------
+    private const byte LogPage = 0xF5;
+    private System.IO.MemoryStream _logRx;
+    private byte _logSeq;
+    private bool _logDropped;
+
+    private void HandleLogChunk(byte[] buf, int len)
+    {
+        if (len < 5) return;
+        byte seq = buf[2], flags = buf[3];
+        if ((flags & 0x01) != 0)
+        {
+            _logRx = new System.IO.MemoryStream();
+            _logSeq = seq;
+            _logDropped = (flags & 0x04) != 0;
+        }
+        else if (_logRx == null || _logSeq != seq)
+            return;   // missed the start of this dump
+
+        int n = Math.Min(buf[4], len - 5);
+        if (n > 0) _logRx.Write(buf, 5, n);
+        if ((flags & 0x02) == 0) return;
+
+        var data = _logRx.ToArray();
+        _logRx = null;
+        OnDeviceLog?.Invoke(seq, data, _logDropped);
+    }
+
     private sealed class ListRx
     {
         public EspConfigList List;   // list being received, null = none
@@ -559,6 +610,10 @@ public class HidReceiver : IHidSink
                 else if (page == ThemePage)
                 {
                     HandleListEntry(buf, len, _themeRx, OnThemeList);
+                }
+                else if (page == LogPage)
+                {
+                    HandleLogChunk(buf, len);
                 }
                 else if (page == 0xFE)
                 {

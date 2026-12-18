@@ -66,6 +66,10 @@ namespace ESDeckPC
         private List<HotkeyBinding> _hotkeyList = new List<HotkeyBinding>();
         private List<HotkeyBinding> _hotkeyFailed = new List<HotkeyBinding>();
 
+        // Device > Save Log...: the device whose log is being read; null = none
+        private DeviceSession _logPendingSession;
+        private readonly System.Windows.Forms.Timer _logTimeout = new System.Windows.Forms.Timer { Interval = 10000 };   // 64KB takes ~2 s
+
         private DeviceSession _themePendingSession;   // device whose theme list is awaited; null = none
         private ToolStripMenuItem _themePendingMenu;  // Theme menu waiting for that list; null = none
         private readonly System.Windows.Forms.Timer _themeTimeout = new System.Windows.Forms.Timer { Interval = 1500 };
@@ -181,6 +185,7 @@ namespace ESDeckPC
             _canvas.OnLog += msg => AppendLog(msg, LogCanvas);
             _cfgTimeout.Tick += ConfigTimeout_Tick;
             _themeTimeout.Tick += ThemeTimeout_Tick;
+            _logTimeout.Tick += LogTimeout_Tick;
 
             _monitor = new MonitorSender(_monitorSubs);
             _monitor.OnLog += msg => AppendLog(msg, LogMonitor);
@@ -321,6 +326,7 @@ namespace ESDeckPC
             r.OnModeReport += mode => OnModeReport(s, mode);
             r.OnConfigList += list => OnConfigList(s, list);
             r.OnThemeList += list => OnThemeList(s, list);
+            r.OnDeviceLog += (seq, data, dropped) => OnDeviceLog(s, seq, data, dropped);
             r.OnDeviceName += (ok, name, serial) => OnDeviceName(s, ok, name);
             // Touchpad mode: handled on the HID read thread, no UI hop.
             r.OnTouchpadReport += _touchpad.Process;
@@ -364,6 +370,11 @@ namespace ESDeckPC
                 _cfgPendingSession = null;
                 _cfgPendingMenu = null;
                 _cfgTimeout.Stop();
+            }
+            if (_logPendingSession == s)
+            {
+                _logPendingSession = null;
+                _logTimeout.Stop();
             }
             if (_themePendingSession == s)
             {
@@ -819,6 +830,7 @@ namespace ESDeckPC
             items.Add(new ToolStripSeparator());
             items.Add(MenuEntry("Rename...", (o, e) => Rename(s), idle));
             items.Add(MenuEntry("Identify", (o, e) => Identify(s), idle));
+            items.Add(MenuEntry("Save Log...", (o, e) => SaveDeviceLog(s), idle && _logPendingSession == null));
             return items;
         }
 
@@ -1087,6 +1099,73 @@ namespace ESDeckPC
                 Log(s, $"Theme: switch {mode} to {label} requested", LogMisc);
             else
                 Log(s, $"Theme: failed to send {label}", LogError);
+        }
+
+        // ------------------------------------------------------------------
+        // Device > Save Log...: the device's log (the 64KB ring buffer its
+        // Settings log viewer shows) to a file here. Gone after a crash --
+        // a crash is what the coredump is for.
+        // ------------------------------------------------------------------
+        private void SaveDeviceLog(DeviceSession s)
+        {
+            if (!_sessions.Contains(s) || s.OtaRunning || _logPendingSession != null) return;
+            s.LogSeq++;
+            if (!s.Receiver.SendLogDumpRequest(s.LogSeq))
+            {
+                Log(s, "Log: failed to send the request", LogError);
+                return;
+            }
+            _logPendingSession = s;
+            _logTimeout.Start();
+            Log(s, "Log: reading the device log...", LogMisc);
+        }
+
+        private void LogTimeout_Tick(object sender, EventArgs e)
+        {
+            _logTimeout.Stop();
+            var s = _logPendingSession;
+            _logPendingSession = null;
+            if (s != null)
+                Log(s, "Log: no answer (firmware older than 6.2.9?)", LogError);
+        }
+
+        private void OnDeviceLog(DeviceSession s, byte seq, byte[] data, bool dropped)
+        {
+            this.BeginInvoke((Action)(() =>
+            {
+                if (_logPendingSession != s || seq != s.LogSeq) return;   // not the one asked for
+                _logPendingSession = null;
+                _logTimeout.Stop();
+
+                string name = s.Label;
+                foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+                string path;
+                using (var dlg = new SaveFileDialog())
+                {
+                    dlg.Title = $"Save the log of {s.Label}";
+                    dlg.Filter = "Log (*.log)|*.log|Text (*.txt)|*.txt";
+                    dlg.FileName = $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}.log";
+                    dlg.InitialDirectory = SourceDirs.Log;
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    path = dlg.FileName;
+                }
+
+                // the device's lines end in "\n"; Notepad & co. want "\r\n"
+                string text = System.Text.Encoding.UTF8.GetString(data).Replace("\r\n", "\n").Replace("\n", "\r\n");
+                var head = new System.Text.StringBuilder();
+                head.Append($"# {s.Label}  S/N {s.Serial}  saved {DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\n");
+                if (dropped) head.Append("# older lines were already overwritten (the device keeps the last 64 KB)\r\n");
+                try
+                {
+                    File.WriteAllText(path, head + text, new System.Text.UTF8Encoding(false));
+                    SourceDirs.RememberLog(path);
+                    Log(s, $"Log: {data.Length / 1024.0:0.#} KB saved to {path}", LogMisc);
+                }
+                catch (Exception ex)
+                {
+                    Log(s, "Log: cannot write the file: " + ex.Message, LogError);
+                }
+            }));
         }
 
         private void SelectCanvasConfig(string name, bool isActive)
