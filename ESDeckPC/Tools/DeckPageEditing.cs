@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Windows.Forms;
 
 namespace ESDeckPC
@@ -7,7 +8,8 @@ namespace ESDeckPC
     /// <summary>
     /// Button editing on a DeckPreviewPanel, shared by the Deck and Mix
     /// editors: add / edit / remove a button (FormDeckButtonEditor), test-run
-    /// one on click, move one to another page. The owner gives the pages
+    /// one on click, move one to another page, make launch buttons of files
+    /// dropped from Explorer. The owner gives the pages
     /// buttons can move between and which of them is shown; after any change
     /// the preview is redrawn and PagesChanged fires (button counts, names).
     /// </summary>
@@ -43,6 +45,7 @@ namespace ESDeckPC
             _preview.ButtonClicked += (s, btnIdx) => RunButton(btnIdx);
             _preview.MoveButtonRequested += (s, e) => MoveButton(_current(), e.ButtonIndex, e.TargetPage);
             _preview.MoveHiddenRequested += (s, target) => MoveHiddenButtons(_current(), target);
+            _preview.FilesDropped += (s, files) => AddDroppedFiles(files);
         }
 
         private DeckPage Page(int idx)
@@ -123,6 +126,69 @@ namespace ESDeckPC
             }
             ShowCurrent();
             Changed();
+        }
+
+        /// <summary>
+        /// Files / folders / shortcuts dropped from Explorer -> one launch
+        /// button each at the end of the shown page: label = the name, icon =
+        /// what Explorer shows for it, saved as a 100 x 100 PNG in
+        /// assets\icons (no icons folder known: label only).
+        /// </summary>
+        private void AddDroppedFiles(string[] files)
+        {
+            var page = CurrentPage;
+            if (page == null || files == null || files.Length == 0) return;
+            int room = DeckPreviewPanel.MaxButtons - page.Buttons.Count;
+            if (room <= 0)
+            {
+                MessageBox.Show(_owner, $"This page is full ({DeckPreviewPanel.MaxButtons} buttons).",
+                                "ESDeck PC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string iconsDir = _iconsDir();
+            var problems = new List<string>();
+            int added = 0;
+            Cursor.Current = Cursors.WaitCursor;
+            try
+            {
+                foreach (var dropped in files)
+                {
+                    if (added >= room) break;
+                    string target = ShellIcon.ResolveShortcut(dropped);
+                    string label = ShellIcon.LabelFor(target);
+                    var btn = new DeckButton { Label = label, Action = "launch", Target = target, Icon = "" };
+
+                    if (!string.IsNullOrEmpty(iconsDir))
+                    {
+                        try
+                        {
+                            using (var icon = ShellIcon.Get(target))
+                            {
+                                if (icon != null) btn.Icon = ShellIcon.SavePng(icon, iconsDir, label);
+                                else problems.Add($"{label}: no icon");
+                            }
+                        }
+                        catch (Exception ex) { problems.Add($"{label}: icon not saved ({ex.Message})"); }
+                    }
+                    page.Buttons.Add(btn);
+                    added++;
+                }
+            }
+            finally { Cursor.Current = Cursors.Default; }
+
+            if (added > 0)
+            {
+                ShowCurrent();
+                Changed();
+            }
+            if (files.Length > added)
+                problems.Add($"{files.Length - added} left out: the page is full");
+            if (string.IsNullOrEmpty(iconsDir))
+                problems.Add("SD card folder unknown -- buttons added without icons");
+            if (problems.Count > 0)
+                MessageBox.Show(_owner, string.Join("\n", problems), "ESDeck PC",
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void RemoveButton(int btnIdx)

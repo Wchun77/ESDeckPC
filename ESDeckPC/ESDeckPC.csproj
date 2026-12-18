@@ -288,6 +288,7 @@
       <DependentUpon>UC_PageNameField.cs</DependentUpon>
     </Compile>
     <Compile Include="Tools\Hotkeys.cs" />
+    <Compile Include="Tools\ShellIcon.cs" />
     <Compile Include="Controls\UC_ThemePreview.cs">
       <SubType>UserControl</SubType>
     </Compile>

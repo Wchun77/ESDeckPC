@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ESDeckPC
@@ -17,6 +18,8 @@ namespace ESDeckPC
     ///   - Right-click: context menu (Edit / Move to Page / Add Button / Clear Button)
     ///   - Left drag: reorder buttons; dropped outside the panel -> DragOutside
     ///     (the editor moves it to the page under the cursor in its page list)
+    ///   - Files dropped from Explorer -> FilesDropped (the editor makes
+    ///     launch buttons of them)
     /// </summary>
     public class DeckPreviewPanel : Control
     {
@@ -98,6 +101,64 @@ namespace ESDeckPC
         /// <summary>A button is being dragged outside the panel (Released = dropped
         /// there). Set Accept if the point is a valid target -- drives the cursor.</summary>
         public event EventHandler<DeckDragOutsideEventArgs> DragOutside;
+
+        /// <summary>Files / folders dropped on the panel from Explorer (full paths).</summary>
+        public event EventHandler<string[]> FilesDropped;
+
+        // ------------------------------------------------------------------
+        // Files from Explorer. ESDeckPC runs as administrator, and Windows
+        // doesn't let a normal Explorer OLE-drag onto an elevated window
+        // (AllowDrop / DragDrop never fire). The old WM_DROPFILES way does
+        // work once these messages are let through the UIPI filter.
+        // ------------------------------------------------------------------
+        private const int WM_DROPFILES = 0x0233;
+        private const int WM_COPYDATA = 0x004A;
+        private const int WM_COPYGLOBALDATA = 0x0049;
+        private const uint MSGFLT_ALLOW = 1;
+
+        [DllImport("shell32.dll")]
+        private static extern void DragAcceptFiles(IntPtr hWnd, bool accept);
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint DragQueryFile(IntPtr hDrop, uint index, System.Text.StringBuilder file, uint size);
+        [DllImport("shell32.dll")]
+        private static extern void DragFinish(IntPtr hDrop);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr changeInfo);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (DesignMode) return;
+            ChangeWindowMessageFilterEx(Handle, WM_DROPFILES, MSGFLT_ALLOW, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(Handle, WM_COPYDATA, MSGFLT_ALLOW, IntPtr.Zero);
+            ChangeWindowMessageFilterEx(Handle, WM_COPYGLOBALDATA, MSGFLT_ALLOW, IntPtr.Zero);
+            DragAcceptFiles(Handle, true);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_DROPFILES)
+            {
+                var files = new List<string>();
+                IntPtr hDrop = m.WParam;
+                try
+                {
+                    uint count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        uint len = DragQueryFile(hDrop, i, null, 0);
+                        var sb = new System.Text.StringBuilder((int)len + 1);
+                        DragQueryFile(hDrop, i, sb, len + 1);
+                        files.Add(sb.ToString());
+                    }
+                }
+                finally { DragFinish(hDrop); }
+                m.Result = IntPtr.Zero;
+                if (files.Count > 0) FilesDropped?.Invoke(this, files.ToArray());
+                return;
+            }
+            base.WndProc(ref m);
+        }
 
         // ------------------------------------------------------------------
         // Constructor
